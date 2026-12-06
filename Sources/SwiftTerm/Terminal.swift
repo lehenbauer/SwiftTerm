@@ -9992,6 +9992,29 @@ open class Terminal {
         charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&*+,;=%()"
     )
 
+    private static let ghosttyExplicitURLSchemePrefixes: [String] = [
+        "https://",
+        "http://",
+        "ftp://",
+        "file://",
+        "ssh://",
+        "git://",
+        "ipfs://",
+        "ipns://",
+        "gemini://",
+        "gopher://",
+    ]
+
+    private static let ghosttyEarlyWrapBreakCharacters = CharacterSet(
+        charactersIn: "./-_?&=%#:"
+    )
+
+    private static let ghosttyLowerURLStructureCharacters = CharacterSet(
+        charactersIn: "/?&=%#"
+    )
+
+    private static let ghosttyMaxHeuristicJoinRows = 32
+
     private func buildGhosttyImplicitLineMap(at position: Position, in buffer: Buffer) -> GhosttyImplicitLineMap?
     {
         guard position.row >= 0 && position.row < buffer.lines.count else {
@@ -10037,12 +10060,42 @@ open class Terminal {
             if rawLimit <= 0 {
                 continue
             }
-            let lineLimit = min(rawLimit, line.getTrimmedLength())
+            var lineLimit = min(rawLimit, line.getTrimmedLength())
             if lineLimit <= 0 {
                 continue
             }
-            let isContinuationRow = isImplicitContinuationRow(row, startRow: startRow, in: buffer)
-            let startCol = isContinuationRow ? firstNonWhitespaceColumn(in: line, lineLimit: lineLimit) : 0
+            // Match `seamContainsGhosttyImplicitLink` on non-final heuristically
+            // joined rows: `getTrimmedLength()` preserves ANSI-styled `0x20`
+            // spaces, which would otherwise split the stitched URL at the seam.
+            if row < endRow && !buffer.lines[row + 1].isWrapped {
+                guard let edgeInfo = linkRowEdgeInfo(row: row, in: buffer) else {
+                    continue
+                }
+                lineLimit = min(lineLimit, edgeInfo.lastCol + 1)
+            }
+            // Every non-wrapped row after `startRow` in `startRow...endRow` was
+            // already verified as a heuristic continuation; do not re-run
+            // stateless pairwise checks that drop 3+ row URL indents. On a real
+            // terminal wrap (`isWrapped == true`), strip multi-space or
+            // short-previous-row continuation indentation, while preserving a
+            // single word-separating space wrapped onto col 0 after a full row.
+            let startCol: Int
+            if row > startRow {
+                let firstNonWhitespace = firstNonWhitespaceColumn(in: line, lineLimit: lineLimit)
+                if !line.isWrapped {
+                    startCol = firstNonWhitespace
+                } else {
+                    let prevLine = buffer.lines[row - 1]
+                    let prevFilledRow = min(cols, prevLine.count) == cols && prevLine.getTrimmedLength() >= cols
+                    if prevFilledRow && firstNonWhitespace == 1 {
+                        startCol = 0
+                    } else {
+                        startCol = firstNonWhitespace
+                    }
+                }
+            } else {
+                startCol = 0
+            }
             guard startCol < lineLimit else {
                 continue
             }
@@ -10083,47 +10136,128 @@ open class Terminal {
         )
     }
 
-    private func isImplicitContinuationRow(_ row: Int, startRow: Int, in buffer: Buffer) -> Bool
-    {
-        guard row > startRow else {
-            return false
-        }
-        if buffer.lines[row].isWrapped {
-            return true
-        }
-        return canJoinImplicitRows(upper: row - 1, lower: row, in: buffer)
-    }
-
     private func heuristicImplicitGroup(around row: Int, in buffer: Buffer) -> (start: Int, end: Int)?
     {
         var start = row
         var end = row
 
-        while start > 0 && canJoinImplicitRows(upper: start - 1, lower: start, in: buffer) {
-            start -= 1
+        var backwardSteps = 0
+        while start > 0 && backwardSteps < Self.ghosttyMaxHeuristicJoinRows {
+            let upper = start - 1
+            if canJoinImplicitRows(upper: upper, lower: start, hasOpenURLScheme: false, in: buffer) {
+                start = upper
+                backwardSteps += 1
+                continue
+            }
+            if hasAncestorOpenURLScheme(reaching: upper, in: buffer),
+               canJoinImplicitRows(upper: upper, lower: start, hasOpenURLScheme: true, in: buffer)
+            {
+                start = upper
+                backwardSteps += 1
+                continue
+            }
+            break
         }
-        while end + 1 < buffer.lines.count && canJoinImplicitRows(upper: end, lower: end + 1, in: buffer) {
-            end += 1
+
+        // Propagate explicit URL scheme context across the already-joined
+        // rows so 3+ line URLs whose tail segments lack a `.` (e.g.
+        // `/issues/12345`) continue joining cleanly.
+        var openURLScheme = false
+        for r in start...end {
+            openURLScheme = updatedOpenURLScheme(afterRow: r, previousOpen: openURLScheme, in: buffer)
+        }
+
+        var forwardSteps = 0
+        while end + 1 < buffer.lines.count && forwardSteps < Self.ghosttyMaxHeuristicJoinRows {
+            let nextRow = end + 1
+            guard canJoinImplicitRows(
+                upper: end,
+                lower: nextRow,
+                hasOpenURLScheme: openURLScheme,
+                in: buffer
+            ) else {
+                break
+            }
+            end = nextRow
+            forwardSteps += 1
+            openURLScheme = updatedOpenURLScheme(afterRow: end, previousOpen: openURLScheme, in: buffer)
         }
 
         return (start == row && end == row) ? nil : (start, end)
     }
 
-    private func canJoinImplicitRows(upper: Int, lower: Int, in buffer: Buffer) -> Bool
+    private func updatedOpenURLScheme(afterRow row: Int, previousOpen: Bool, in buffer: Buffer) -> Bool
     {
-        guard let upperInfo = linkRowEdgeInfo(row: upper, in: buffer),
-              let lowerInfo = linkRowEdgeInfo(row: lower, in: buffer)
-        else {
+        guard let info = linkRowEdgeInfo(row: row, in: buffer) else {
+            return false
+        }
+        let trailing = trailingLinkToken(row: row, info: info, in: buffer)
+        if explicitSchemeURLFragment(in: trailing.token) != nil {
+            return true
+        }
+        return previousOpen && trailing.spansFullRow
+    }
+
+    /// True when `row` is an unbroken continuation line (no internal
+    /// whitespace) whose ancestor rows open an explicit scheme URL that joins
+    /// down into `row`. Lets ⌘-click on row 3+ of a wrapped URL find the same
+    /// group as clicking on row 1 or row 2.
+    private func hasAncestorOpenURLScheme(reaching row: Int, in buffer: Buffer) -> Bool
+    {
+        guard let currentInfo = linkRowEdgeInfo(row: row, in: buffer) else {
+            return false
+        }
+        let currentTrailing = trailingLinkToken(row: row, info: currentInfo, in: buffer)
+        guard currentTrailing.spansFullRow else {
             return false
         }
 
-        // Heuristic for editor-rendered wraps: the upper segment should reach
-        // near the visual right edge and the seam should form a valid link.
-        let continuationThreshold = max(0, cols - max(2, cols / 5))
-        guard upperInfo.lastCol >= continuationThreshold else {
+        var lower = row
+        var steps = 0
+        while lower > 0 && steps < Self.ghosttyMaxHeuristicJoinRows {
+            let upper = lower - 1
+            guard let upperInfo = linkRowEdgeInfo(row: upper, in: buffer) else {
+                return false
+            }
+            let upperTrailing = trailingLinkToken(row: upper, info: upperInfo, in: buffer)
+            if explicitSchemeURLFragment(in: upperTrailing.token) != nil {
+                return canJoinImplicitRows(upper: upper, lower: lower, hasOpenURLScheme: false, in: buffer)
+            }
+            guard upperTrailing.spansFullRow else {
+                return false
+            }
+            // Intermediate continuation rows must themselves be valid
+            // continuation seams before walking further up.
+            guard isContinuationSeamEligible(
+                upper: upper,
+                lower: lower,
+                upperInfo: upperInfo,
+                lowerInfo: linkRowEdgeInfo(row: lower, in: buffer),
+                upperTrailingToken: upperTrailing.token,
+                isOpenSchemeContinuation: true,
+                in: buffer
+            ) else {
+                return false
+            }
+            lower = upper
+            steps += 1
+        }
+        return false
+    }
+
+    private func isContinuationSeamEligible(
+        upper: Int,
+        lower: Int,
+        upperInfo: LinkRowEdgeInfo,
+        lowerInfo: LinkRowEdgeInfo?,
+        upperTrailingToken: String,
+        isOpenSchemeContinuation: Bool,
+        in buffer: Buffer
+    ) -> Bool
+    {
+        guard let lowerInfo else {
             return false
         }
-
         let upperScalars = upperInfo.lastChar.unicodeScalars
         let lowerScalars = lowerInfo.firstChar.unicodeScalars
         guard !upperScalars.isEmpty, !lowerScalars.isEmpty else {
@@ -10135,13 +10269,179 @@ open class Terminal {
             return false
         }
 
+        let lowerLeading = leadingLinkToken(row: lower, info: lowerInfo, in: buffer)
+        // Never glue two separate explicit URLs stacked on consecutive lines.
+        guard !startsWithExplicitURLScheme(lowerLeading) else {
+            return false
+        }
+
+        let continuationThreshold = max(0, cols - max(2, cols / 5))
+        if upperInfo.lastCol >= continuationThreshold {
+            return true
+        }
+        return allowsEarlyURLWrapJoin(
+            upper: upper,
+            lower: lower,
+            upperInfo: upperInfo,
+            lowerInfo: lowerInfo,
+            upperTrailingToken: upperTrailingToken,
+            lowerLeadingToken: lowerLeading,
+            isOpenSchemeContinuation: isOpenSchemeContinuation,
+            in: buffer
+        )
+    }
+
+    private func allowsEarlyURLWrapJoin(
+        upper: Int,
+        lower: Int,
+        upperInfo: LinkRowEdgeInfo,
+        lowerInfo: LinkRowEdgeInfo,
+        upperTrailingToken: String,
+        lowerLeadingToken: String,
+        isOpenSchemeContinuation: Bool,
+        in buffer: Buffer
+    ) -> Bool
+    {
+        let urlFragment = explicitSchemeURLFragment(in: upperTrailingToken)
+        guard urlFragment != nil || isOpenSchemeContinuation else {
+            return false
+        }
+        // 1. Upper URL ends at a break character (e.g. `https://github.`) or
+        //    has not completed its host yet (no `.` after `://`).
+        if upperInfo.lastChar.unicodeScalars.allSatisfy({ Self.ghosttyEarlyWrapBreakCharacters.contains($0) }) {
+            return true
+        }
+        if let urlFragment, let schemeRange = urlFragment.range(of: "://") {
+            let afterScheme = urlFragment[schemeRange.upperBound...]
+            if !afterScheme.contains(".") {
+                return true
+            }
+        }
+        // 2. Lower leading token would overflow the upper row's remaining space.
+        if upperInfo.lastCol + 1 + lowerLeadingToken.count > cols {
+            return true
+        }
+        // 3. Lower leading token contains URL path/query structure (covers
+        //    fixed-width ~78-col TUI prose wraps inside wider terminals without
+        //    stitching plain English prose after a short complete URL).
+        if lowerLeadingToken.unicodeScalars.contains(where: { Self.ghosttyLowerURLStructureCharacters.contains($0) }) {
+            return true
+        }
+        // 4. Both seam cells carry underline styling (e.g. ANSI-underlined TUI links).
+        let upperAttr = buffer.lines[upper].packedView(at: upperInfo.lastCol).attribute
+        let lowerAttr = buffer.lines[lower].packedView(at: lowerInfo.firstCol).attribute
+        if upperAttr.style.contains(.underline) && lowerAttr.style.contains(.underline) {
+            return true
+        }
+        return false
+    }
+
+    private func canJoinImplicitRows(
+        upper: Int,
+        lower: Int,
+        hasOpenURLScheme: Bool = false,
+        in buffer: Buffer
+    ) -> Bool
+    {
+        guard let upperInfo = linkRowEdgeInfo(row: upper, in: buffer),
+              let lowerInfo = linkRowEdgeInfo(row: lower, in: buffer)
+        else {
+            return false
+        }
+
+        let upperTrailing = trailingLinkToken(row: upper, info: upperInfo, in: buffer)
+        let isOpenSchemeContinuation = hasOpenURLScheme && upperTrailing.spansFullRow
+        guard isContinuationSeamEligible(
+            upper: upper,
+            lower: lower,
+            upperInfo: upperInfo,
+            lowerInfo: lowerInfo,
+            upperTrailingToken: upperTrailing.token,
+            isOpenSchemeContinuation: isOpenSchemeContinuation,
+            in: buffer
+        ) else {
+            return false
+        }
+
         return seamContainsGhosttyImplicitLink(
             upper: upper,
             lower: lower,
             upperLastCol: upperInfo.lastCol,
             lowerFirstCol: lowerInfo.firstCol,
+            hasOpenURLScheme: isOpenSchemeContinuation,
             in: buffer
         )
+    }
+
+    private func trailingLinkToken(row: Int, info: LinkRowEdgeInfo, in buffer: Buffer) -> (token: String, spansFullRow: Bool)
+    {
+        let line = buffer.lines[row]
+        var startCol = info.lastCol
+        while startCol > info.firstCol {
+            if let ch = linkCharacterAt(line: line, col: startCol - 1), !ch.isWhitespace {
+                startCol -= 1
+            } else {
+                break
+            }
+        }
+        let token = implicitLineSegmentText(line: line, startCol: startCol, endCol: info.lastCol + 1)
+        return (token: token, spansFullRow: startCol == info.firstCol)
+    }
+
+    private func leadingLinkToken(row: Int, info: LinkRowEdgeInfo, in buffer: Buffer) -> String
+    {
+        let line = buffer.lines[row]
+        var endCol = info.firstCol
+        let limit = min(min(cols, line.count), info.lastCol + 1)
+        while endCol < limit {
+            if let ch = linkCharacterAt(line: line, col: endCol), !ch.isWhitespace {
+                endCol += 1
+            } else {
+                break
+            }
+        }
+        return implicitLineSegmentText(line: line, startCol: info.firstCol, endCol: endCol)
+    }
+
+    private func explicitSchemeURLFragment(in token: String) -> Substring?
+    {
+        var best: Substring?
+        var bestStart: String.Index?
+        for scheme in Self.ghosttyExplicitURLSchemePrefixes {
+            var searchStart = token.startIndex
+            while let range = token.range(of: scheme, range: searchStart..<token.endIndex) {
+                let validBoundary: Bool
+                if range.lowerBound == token.startIndex {
+                    validBoundary = true
+                } else {
+                    let prev = token[token.index(before: range.lowerBound)]
+                    validBoundary = !prev.isLetter && !prev.isNumber
+                }
+                if validBoundary {
+                    if bestStart == nil || range.lowerBound > bestStart! {
+                        bestStart = range.lowerBound
+                        best = token[range.lowerBound...]
+                    }
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return best
+    }
+
+    private func startsWithExplicitURLScheme(_ token: String) -> Bool
+    {
+        var idx = token.startIndex
+        while idx < token.endIndex {
+            let ch = token[idx]
+            if ch == "(" || ch == "[" || ch == "\"" || ch == "'" || ch == "<" {
+                idx = token.index(after: idx)
+            } else {
+                break
+            }
+        }
+        let tail = token[idx...]
+        return Self.ghosttyExplicitURLSchemePrefixes.contains { tail.hasPrefix($0) }
     }
 
     private func linkRowEdgeInfo(row: Int, in buffer: Buffer) -> LinkRowEdgeInfo?
@@ -10199,6 +10499,7 @@ open class Terminal {
         lower: Int,
         upperLastCol: Int,
         lowerFirstCol: Int,
+        hasOpenURLScheme: Bool = false,
         in buffer: Buffer
     ) -> Bool
     {
@@ -10231,6 +10532,32 @@ open class Terminal {
             return false
         }
 
+        if candidateContainsSeamMatch(
+            upperText: upperText,
+            lowerText: lowerText,
+            regex: regex
+        ) {
+            return true
+        }
+        if hasOpenURLScheme {
+            let trimmedUpper = String(upperText.drop(while: { $0.isWhitespace }))
+            if !trimmedUpper.isEmpty {
+                return candidateContainsSeamMatch(
+                    upperText: "https://x/" + trimmedUpper,
+                    lowerText: lowerText,
+                    regex: regex
+                )
+            }
+        }
+        return false
+    }
+
+    private func candidateContainsSeamMatch(
+        upperText: String,
+        lowerText: String,
+        regex: NSRegularExpression
+    ) -> Bool
+    {
         let candidate = upperText + lowerText
         let seamOffset = upperText.utf16.count
         let searchRange = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
@@ -10248,7 +10575,6 @@ open class Terminal {
             }
             return true
         }
-
         return false
     }
 

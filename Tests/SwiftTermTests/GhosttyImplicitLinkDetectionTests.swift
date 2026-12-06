@@ -185,4 +185,96 @@ final class GhosttyImplicitLinkDetectionTests: TerminalDelegate {
         let row2 = terminal.link(at: .buffer(Position(col: 2, row: 2)), mode: .explicitAndImplicit)
         #expect(row2 == input)
     }
+
+    @Test func testWrappedPlainTextURLsWithEarlyWrapAndStyledTrailingSpaces() {
+        // Repro from whisp#122: 81-col TUI output where cursor-positioned rows
+        // (isWrapped == false) wrap plain-text URLs early (col 55 < 65) and pad
+        // the right margin with ANSI-styled 0x20 spaces.
+        let terminal = Terminal(delegate: self, options: TerminalOptions(cols: 81, rows: 10))
+        let rows = [
+            "  The generator (\u{1b}[4m\u{1b}[38;5;30mhttps://github.\u{1b}[0m",
+            "  \u{1b}[4m\u{1b}[38;5;30mcom/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/s\u{1b}[0m",
+            "  \u{1b}[4m\u{1b}[38;5;30mcripts/generate-1a1-render-index.py\u{1b}[0m) and (\u{1b}[4m\u{1b}[38;5;30mhttps://github.\u{1b}[0m\u{1b}[38;5;189m  \u{1b}[39m",
+            "  \u{1b}[4m\u{1b}[38;5;30mcom/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/s\u{1b}[0m",
+            "  \u{1b}[4m\u{1b}[38;5;30mcripts/regen-1a1-batch.sh\u{1b}[0m) both ran."
+        ]
+        terminal.feed(text: rows.joined(separator: "\r\n"))
+
+        let expectedFirst = "https://github.com/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/scripts/generate-1a1-render-index.py"
+        let expectedSecond = "https://github.com/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/scripts/regen-1a1-batch.sh"
+
+        // First URL across rows 0, 1, and left half of row 2.
+        #expect(terminal.link(at: .buffer(Position(col: 20, row: 0)), mode: .explicitAndImplicit) == expectedFirst)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 1)), mode: .explicitAndImplicit) == expectedFirst)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 2)), mode: .explicitAndImplicit) == expectedFirst)
+
+        // Second URL across right half of row 2 (with styled trailing spaces), row 3, and row 4.
+        #expect(terminal.link(at: .buffer(Position(col: 48, row: 2)), mode: .explicitAndImplicit) == expectedSecond)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 3)), mode: .explicitAndImplicit) == expectedSecond)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 4)), mode: .explicitAndImplicit) == expectedSecond)
+
+        // Styled trailing spaces after `https://github.` on row 2 must not be clickable.
+        #expect(terminal.link(at: .buffer(Position(col: 60, row: 2)), mode: .explicitAndImplicit) == nil)
+    }
+
+    @Test func testEarlyWrappedURLsInWideTerminalWithoutUnderline() {
+        // Fixed-width ~78-col TUI card inside a 140-col pane (threshold = 112),
+        // without ANSI underline styling.
+        let terminal = Terminal(delegate: self, options: TerminalOptions(cols: 140, rows: 12))
+        let rows = [
+            "  See https://github.",
+            "  com/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/s",
+            "  cripts/generate-1a1-render-index.py for details.",
+            "",
+            "  Mid-segment wrap: https://github.com/org/repo/blo",
+            "  b/83f0166/scripts/foo.py done."
+        ]
+        terminal.feed(text: rows.joined(separator: "\r\n"))
+
+        let expectedThreeLine = "https://github.com/postflightco/aeronautiql/blob/83f0166ca05e33d690a9bf4f945492dac2177148/scripts/generate-1a1-render-index.py"
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 0)), mode: .explicitAndImplicit) == expectedThreeLine)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 1)), mode: .explicitAndImplicit) == expectedThreeLine)
+        #expect(terminal.link(at: .buffer(Position(col: 10, row: 2)), mode: .explicitAndImplicit) == expectedThreeLine)
+
+        let expectedMidSegment = "https://github.com/org/repo/blob/83f0166/scripts/foo.py"
+        #expect(terminal.link(at: .buffer(Position(col: 25, row: 4)), mode: .explicitAndImplicit) == expectedMidSegment)
+        #expect(terminal.link(at: .buffer(Position(col: 5, row: 5)), mode: .explicitAndImplicit) == expectedMidSegment)
+    }
+
+    @Test func testThreeLineURLWithDotlessTailResolvesFromEveryRow() {
+        // Row 1 and Row 2 contain no `.` and no scheme; clicking row 2 must
+        // walk back through row 1 to row 0 and strip row 2's 2-space indent.
+        let terminal = Terminal(delegate: self, options: TerminalOptions(cols: 80, rows: 8))
+        let rows = [
+            "  Issue: https://github.com/postflightco/whisp/commit/abcdef0123456789abcdef01",
+            "  23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab/i",
+            "  ssues/12345 done"
+        ]
+        terminal.feed(text: rows.joined(separator: "\r\n"))
+
+        let expected = "https://github.com/postflightco/whisp/commit/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab/issues/12345"
+        #expect(terminal.link(at: .buffer(Position(col: 12, row: 0)), mode: .explicitAndImplicit) == expected)
+        #expect(terminal.link(at: .buffer(Position(col: 12, row: 1)), mode: .explicitAndImplicit) == expected)
+        #expect(terminal.link(at: .buffer(Position(col: 4, row: 2)), mode: .explicitAndImplicit) == expected)
+    }
+
+    @Test func testHeuristicJoinDoesNotOverstitchShortURLProseStackedURLsOrRealWrapSpaces() {
+        // 1. Short complete URL followed by plain English prose on the next line.
+        let proseTerminal = Terminal(delegate: self, options: TerminalOptions(cols: 80, rows: 6))
+        proseTerminal.feed(text: "Docs: https://example.com/guide\r\nNextParagraph starts here")
+        #expect(proseTerminal.link(at: .buffer(Position(col: 10, row: 0)), mode: .explicitAndImplicit) == "https://example.com/guide")
+        #expect(proseTerminal.link(at: .buffer(Position(col: 2, row: 1)), mode: .explicitAndImplicit) == nil)
+
+        // 2. Two explicit URLs stacked on consecutive rows even when row 0 fills to the right edge.
+        let stackedTerminal = Terminal(delegate: self, options: TerminalOptions(cols: 40, rows: 6))
+        stackedTerminal.feed(text: "https://example.com/alpha/beta/gamma-one\r\nhttps://example.com/delta/epsilon")
+        #expect(stackedTerminal.link(at: .buffer(Position(col: 5, row: 0)), mode: .explicitAndImplicit) == "https://example.com/alpha/beta/gamma-one")
+        #expect(stackedTerminal.link(at: .buffer(Position(col: 5, row: 1)), mode: .explicitAndImplicit) == "https://example.com/delta/epsilon")
+
+        // 3. Real terminal wrap (isWrapped == true) with a real leading space at col 0 of row 1.
+        let realWrapTerminal = Terminal(delegate: self, options: TerminalOptions(cols: 19, rows: 4))
+        realWrapTerminal.feed(text: "https://example.com hello")
+        #expect(realWrapTerminal.link(at: .buffer(Position(col: 5, row: 0)), mode: .explicitAndImplicit) == "https://example.com")
+        #expect(realWrapTerminal.link(at: .buffer(Position(col: 2, row: 1)), mode: .explicitAndImplicit) == nil)
+    }
 }
