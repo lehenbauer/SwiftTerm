@@ -697,7 +697,10 @@ final class TerminalRenderOwner: Sendable {
                             x: 0, y: newY, width: width,
                             height: dirtyRegion.maxY - newY)
                     }
-                    region = dirtyRegion
+                    // The pending text interval cannot bound a simultaneous
+                    // selection, link, blink or palette change.
+                    region = !metalActive && session.snapshot.appearanceChanged
+                        ? request.viewState.viewBounds : dirtyRegion
                 }
 #else
                 region = request.viewState.viewBounds

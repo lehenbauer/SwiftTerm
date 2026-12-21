@@ -27,6 +27,29 @@ struct HistoryFramePreparationTests {
         return view
     }
 
+    @Test func liveSelectionChangesWithPendingTextDamageRepaintTheWholeGrid() throws {
+        let view = TerminalView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 320), font: nil,
+            terminalOptions: TerminalOptions(cols: 80, rows: 10, scrollback: 40),
+            initialGeometry: .grid(cols: 80, rows: 10), autoResizeGrid: false)
+        view.configureForTmuxMirror()
+        view.feed(text: "top\u{1b}[10;1Hbottom")
+        _ = try #require(prepare(view))
+        view.feed(text: "A")
+        let small = try #require(prepare(view)?.region)
+        #expect(small.height < view.bounds.height)
+        view.selectAll()
+        view.feed(text: "B")
+        let selected = try #require(prepare(view))
+        #expect(selected.region == view.bounds)
+        view.selectNone()
+        view.feed(text: "\u{1b}[10;1H")
+        let cleared = try #require(prepare(view))
+        #expect(cleared.region == view.bounds)
+        view.feed(text: "C")
+        #expect(try #require(prepare(view)?.region).height < view.bounds.height)
+    }
+
     @Test func unrelatedLiveOutputHasNoHistoryRegion() throws {
         let view = makeView()
         let before = view.visibleRowsText(0..<view.terminalDimensions.rows)
