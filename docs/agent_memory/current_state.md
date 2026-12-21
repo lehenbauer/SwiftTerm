@@ -5,8 +5,14 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
-- Whisp 2dd1e12a pins SwiftTerm 49badf761026d594a253ab94dd703e9ebdc98337
-  for Mac selection changes during live output. See
+- Whisp c6bead33 pins SwiftTerm 5d92346653e0cc4413ffb850335f807fcafbfb9d
+  for literal UIKit periods. Empty replacements insert text. A bare dot
+  after deleting a space is eligible for split automatic punctuation only
+  until the next main-queue turn. Preserve the double-space tests in
+  MirrorHostPolicyTests. The Duo simulator reported 1,070 Swift Testing
+  cases and 63 XCTest cases. Opt-in counters matched the onscreen tap
+  fixture. Physical acceptance is pending.
+- Mac selection during live output is covered in
   `handoffs/2026-12-21-mac-live-selection.md` for the bitmap comparisons,
   `handoffs/2026-12-21-mac-prepared-rows.md` for measured costs and
   `handoffs/2026-12-21-mac-viewport-layout.md` for the original layout cache.
