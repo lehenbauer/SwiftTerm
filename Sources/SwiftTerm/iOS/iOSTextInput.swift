@@ -155,9 +155,6 @@ extension TerminalView: UITextInput {
         // Send the edits to the terminal
         // Delete the old by sending as many backspaces as needed
         let oldText = textInputStorage[r.fullRange(in: textInputStorage)]
-        if !isAutoPeriodReplacement(text) {
-            pendingAutoPeriodDeleteWasSpace = false
-        }
         var replacementText = text
         if let normalized = normalizedAutoPeriodReplacementText(text, oldText: oldText, rangeToReplace: r) {
             replacementText = normalized
@@ -285,7 +282,7 @@ extension TerminalView: UITextInput {
     {
         uitiLog("resetInputBuffer() from \(loc) \(textInputStateDescription())")
         beginTextInputEdit()
-        pendingAutoPeriodDeleteWasSpace = false
+        pendingSpaceDeletion = nil
         resetKoreanResyllabificationTransaction()
         textInputStorage = ""
         _selectedTextRange = TextRange (from: TextPosition(offset: 0), to: TextPosition(offset: 0))

@@ -75,6 +75,92 @@ struct MirrorHostPolicyTests {
     }
 
     #if os(iOS) || os(visionOS)
+    @Test func emptyReplacementInsertsLiteralPeriod() async throws {
+        for prefix in ["", "x", "x ", "🌱"] {
+            let view = makeView(), recorder = Recorder()
+            view.terminalDelegate = recorder
+            view.configureForTmuxMirror()
+            if !prefix.isEmpty { view.insertText(prefix) }
+            let end = view.endOfDocument
+            view.replace(try #require(view.textRange(from: end, to: end)), withText: ".")
+            await drain()
+            #expect(recorder.sent == Array((prefix + ".").utf8))
+            #expect(view.textInputStorage == prefix + ".")
+        }
+    }
+
+    @Test func manualSpaceDeletionDoesNotSwallowLaterPeriod() async throws {
+        for replace in [false, true] {
+            let view = makeView(), recorder = Recorder()
+            view.terminalDelegate = recorder
+            view.configureForTmuxMirror()
+            view.insertText("x ")
+            view.deleteBackward()
+            await drain()
+            if replace {
+                let end = view.endOfDocument
+                view.replace(try #require(view.textRange(from: end, to: end)), withText: ".")
+            } else {
+                view.insertText(".")
+            }
+            view.insertText(".")
+            await drain()
+            #expect(recorder.sent == Array("x \u{7f}..".utf8))
+            #expect(view.textInputStorage == "x..")
+        }
+    }
+
+    @Test func doubleSpaceStillPreservesTerminalSpaces() async throws {
+        for replace in [false, true] {
+            for split in [false, true] {
+                let view = makeView(), recorder = Recorder()
+                view.terminalDelegate = recorder
+                view.configureForTmuxMirror()
+                view.insertText("x ")
+                let correction = split ? "." : ". "
+                if replace {
+                    let end = view.endOfDocument
+                    let start = try #require(view.position(from: end, offset: -1))
+                    view.replace(try #require(view.textRange(from: start, to: end)), withText: correction)
+                } else {
+                    view.deleteBackward()
+                    view.insertText(correction)
+                }
+                if split { view.insertText(" ") }
+                await drain()
+                #expect(recorder.sent == Array("x \u{7f}  ".utf8))
+                #expect(view.textInputStorage == "x  ")
+            }
+        }
+    }
+
+    #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+    @Test func periodCountersSeparateLiteralAndShortcutCallbacks() async throws {
+        TerminalView.periodCounts = [:]
+        defer { TerminalView.periodCounts = [:] }
+        let view = makeView()
+        view.configureForTmuxMirror()
+        view.insertText("x ")
+        view.deleteBackward()
+        await drain()
+        view.insertText(".")
+        view.insertText(".")
+        let end = view.endOfDocument
+        view.replace(try #require(view.textRange(from: end, to: end)), withText: ".")
+        view.insertText(" ")
+        let last = view.endOfDocument
+        let start = try #require(view.position(from: last, offset: -1))
+        view.replace(try #require(view.textRange(from: start, to: last)), withText: ".")
+        view.insertText(" ")
+        view.deleteBackward()
+        view.insertText(".")
+        #expect(TerminalView.periodCounts == [
+            .insertedAfterDelete: 1, .inserted: 1, .emptyReplacement: 1,
+            .shortcutReplacement: 1, .shortcutAfterDelete: 1
+        ])
+    }
+    #endif
+
     @Test func mirrorKeepsProgramPanDisabledAcrossEveryRefreshEntryPoint() async {
         for lateConfiguration in [false, true] {
             let view = makeView()

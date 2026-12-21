@@ -415,7 +415,27 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     
     // We use this as temporary storage for UITextInput, which we send to the terminal on demand
     var textInputStorage: String = ""
-    var pendingAutoPeriodDeleteWasSpace: Bool = false
+    // Some keyboards delete a space, insert "." and then insert " " as
+    // separate callbacks. Treat a bare dot as part of that edit only until
+    // the next main-queue turn. A later key press must remain literal.
+    @MainActor
+    final class PendingSpaceDeletion {
+        var acceptsSplitPeriod = true
+
+        init() {
+            DispatchQueue.main.async { [weak self] in self?.acceptsSplitPeriod = false }
+        }
+    }
+    var pendingSpaceDeletion: PendingSpaceDeletion?
+
+    #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+    // Diagnostic builds only. No text, timestamps, pane IDs or persistence.
+    public enum PeriodPath: CaseIterable {
+        case inserted, insertedAfterDelete, emptyReplacement, otherReplacement
+        case shortcutAfterDelete, shortcutReplacement, shortcutInsertion
+    }
+    public static var periodCounts: [PeriodPath: Int] = [:]
+    #endif
     private var koreanResyllabificationTransaction = HangulInput.ResyllabificationTransaction()
 
     func resetKoreanResyllabificationTransaction() {
@@ -2590,70 +2610,55 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return !textInputStorage.isEmpty
     }
 
-    func isAutoPeriodReplacement(_ text: String) -> Bool {
-        text == "." || text == ". "
-    }
-
     private var isKoreanTextInput: Bool {
         textInputMode?.primaryLanguage?.hasPrefix("ko") == true
     }
 
-    private func normalizedTextForPendingAutoPeriodDelete(_ text: String) -> String? {
-        switch text {
-        case ".":
-            // Some keyboards split auto-period into "." followed by " ".
-            return " "
-        case ". ":
-            return "  "
-        default:
-            return nil
+    private func normalizedPeriod(_ text: String, replacing oldText: Substring?,
+                                  range: TextRange, deletion: PendingSpaceDeletion?) -> String? {
+        guard text == "." || text == ". " else { return nil }
+        if let deletion, text == ". " || deletion.acceptsSplitPeriod {
+            #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+            TerminalView.periodCounts[.shortcutAfterDelete, default: 0] += 1
+            #endif
+            return text == "." ? " " : "  "
         }
+
+        let atEnd = range.endPosition.offset == textInputStorage.textInputUTF16Count
+        if let oldText {
+            // UIKit can call replace with an empty range for ordinary insertion.
+            // An empty string also passes allSatisfy, but replaces no spaces.
+            if atEnd, !oldText.isEmpty, oldText.count <= 2, oldText.allSatisfy({ $0 == " " }) {
+                #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+                TerminalView.periodCounts[.shortcutReplacement, default: 0] += 1
+                #endif
+                return text == "." ? String(oldText) : "  "
+            }
+            #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+            TerminalView.periodCounts[oldText.isEmpty ? .emptyReplacement : .otherReplacement, default: 0] += 1
+            #endif
+        } else if text == ". ", range.isEmpty, atEnd, textInputStorage.last == " " {
+            #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+            TerminalView.periodCounts[.shortcutInsertion, default: 0] += 1
+            #endif
+            return " "
+        } else {
+            #if os(iOS) && WHISP_DUO_PERIOD_TRIAL
+            TerminalView.periodCounts[deletion == nil ? .inserted : .insertedAfterDelete, default: 0] += 1
+            #endif
+        }
+        return nil
     }
 
     func normalizedAutoPeriodReplacementText(_ text: String, oldText: Substring, rangeToReplace: TextRange) -> String? {
-        if pendingAutoPeriodDeleteWasSpace, let normalized = normalizedTextForPendingAutoPeriodDelete(text) {
-            pendingAutoPeriodDeleteWasSpace = false
-            uitiLog("auto-period replacement pending text:\(text.debugDescription) -> \(normalized.debugDescription)")
-            return normalized
-        }
-        guard isAutoPeriodReplacement(text) else { return nil }
-        guard rangeToReplace.endPosition.offset == textInputStorage.textInputUTF16Count else { return nil }
-        guard oldText.count <= 2 else { return nil }
-        guard oldText.allSatisfy({ $0 == " " }) else { return nil }
-        if text == "." {
-            let normalized = oldText.count == 1 ? " " : String(oldText)
-            uitiLog("auto-period replacement range text:\(text.debugDescription) old:\(String(oldText).debugDescription) -> \(normalized.debugDescription)")
-            return normalized
-        }
-        if oldText.count == 1 {
-            uitiLog("auto-period replacement range text:\(text.debugDescription) old:\(String(oldText).debugDescription) -> \"  \"")
-            return "  "
-        }
-        uitiLog("auto-period replacement range text:\(text.debugDescription) old:\(String(oldText).debugDescription) -> \(String(oldText).debugDescription)")
-        return String(oldText)
-    }
-
-    private func normalizedAutoPeriodInsertionText(_ text: String, rangeToReplace: TextRange, hadPendingAutoPeriodDelete: Bool) -> String? {
-        guard isAutoPeriodReplacement(text) else { return nil }
-        if hadPendingAutoPeriodDelete, let normalized = normalizedTextForPendingAutoPeriodDelete(text) {
-            pendingAutoPeriodDeleteWasSpace = false
-            uitiLog("auto-period insertion pending text:\(text.debugDescription) -> \(normalized.debugDescription)")
-            return normalized
-        }
-        pendingAutoPeriodDeleteWasSpace = false
-        guard text == ". " else { return nil }
-        guard rangeToReplace.isEmpty else { return nil }
-        guard rangeToReplace.endPosition.offset == textInputStorage.textInputUTF16Count else { return nil }
-        guard textInputStorage.last == " " else { return nil }
-        uitiLog("auto-period insertion range text:\(text.debugDescription) -> \" \"")
-        return " "
+        let deletion = pendingSpaceDeletion
+        pendingSpaceDeletion = nil
+        return normalizedPeriod(text, replacing: oldText, range: rangeToReplace, deletion: deletion)
     }
 
     private func commitTextInput(_ text: String, applyModifiers: Bool) {
-        let hadPendingAutoPeriodDelete = pendingAutoPeriodDeleteWasSpace
-        if !isAutoPeriodReplacement(text) {
-            pendingAutoPeriodDeleteWasSpace = false
-        }
+        let deletion = pendingSpaceDeletion
+        pendingSpaceDeletion = nil
 
         switch processPendingKoreanResyllabification(text) {
         case .completed:
@@ -2670,7 +2675,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
         let rangeToReplace = _markedTextRange ?? _selectedTextRange
         var textToInsert = text
-        if let normalized = normalizedAutoPeriodInsertionText(text, rangeToReplace: rangeToReplace, hadPendingAutoPeriodDelete: hadPendingAutoPeriodDelete) {
+        if let normalized = normalizedPeriod(text, replacing: nil, range: rangeToReplace, deletion: deletion) {
             textToInsert = normalized
         }
         if textToInsert != text {
@@ -3274,7 +3279,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 // This is the case when the user hits backspace, but there is no text in the
                 // text input buffer.  This happens for example when text has been pasted.
                 // In that scenario, we should just send the backspace character to the terminal
-                pendingAutoPeriodDeleteWasSpace = false
+                pendingSpaceDeletion = nil
                 self.sendBackspaceKey()
                 uitiLog("deleteBackward() no text to delete, sending backspace")
                 return
@@ -3283,7 +3288,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             beginTextInputEdit()
 
             guard let deleteRange = textInputStorage.textInputCharacterRange(beforeUTF16Offset: rangeStartIndex) else {
-                pendingAutoPeriodDeleteWasSpace = false
+                pendingSpaceDeletion = nil
                 self.sendBackspaceKey()
                 uitiLog("deleteBackward() no text to delete, sending backspace")
                 endTextInputEdit()
@@ -3292,13 +3297,14 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             rangeStartIndex = textInputStorage.textInputUTF16Offset(of: deleteRange.lowerBound)
             let deletedChar = textInputStorage[deleteRange]
             let deletingAtEnd = rangeStartPosition.offset == textInputStorage.textInputUTF16Count
-            pendingAutoPeriodDeleteWasSpace = deletingAtEnd && deletedChar == " " && _markedTextRange == nil
+            pendingSpaceDeletion = deletingAtEnd && deletedChar == " " && _markedTextRange == nil
+                ? PendingSpaceDeletion() : nil
             textInputStorage.removeSubrange(deleteRange)
             rangeStartPosition = TextPosition(offset: rangeStartIndex)
 
             self.sendBackspaceKey()
         } else {
-            pendingAutoPeriodDeleteWasSpace = false
+            pendingSpaceDeletion = nil
             beginTextInputEdit()
             // Send as many backspaces that are in the range to delete. When on auto-repeat, after a some time
             // pressing the backspace, it will delete chunks of text at a time.
