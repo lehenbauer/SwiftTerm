@@ -5,8 +5,18 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
+- Whisp 562553fb pins SwiftTerm 89f8a941f0524b2392b8a476da738b0b7fa3883a
+  for Mac Core Graphics viewport layout reuse. Evidence in
+  `handoffs/2026-12-21-mac-viewport-layout.md`.
+- The published revision passed 2,114 Swift Testing and 150 XCTest cases,
+  followed by Whisp builds for Mac, iOS simulator and visionOS simulator.
+  The WebAssembly workflow still reports the Embedded Swift encoder and
+  decoder errors in TerminalInspection.swift seen at the previous pin.
+
+## Earlier integrations
+
 - Main adopts released upstream v1.99.2 (`a183c15`) through fork merge e12887a,
-  echo repair060f8a4 and overlay repairs ee78a76/7e49e98. Whisp's exact pin is
+  echo repair060f8a4 and overlay repairs ee78a76/7e49e98. Whisp's November pin was
   `9d5ceadcb491ef93062bea3e0c37933c5dc6f871`, adding UIKit-only extra-history
   presentation and fixed-grid layout anchoring. Mac leaves the feature disabled.
 - Phone integration and evidence: `handoffs/2026-11-01-keyboard-viewport.md`.
@@ -16,9 +26,9 @@ constraints live in `decisions.md`.
 - Evidence: `handoffs/2026-10-30-upstream-v1.99.2/README.md`, plus the Whisp
   sibling's `docs/agent_memory/handoffs/2026-10-30-swiftterm-v1992/`.
 
-## Executed qualification
+## Earlier qualification
 
-- Latest full Mac swift build/test:2105 Swift Testing +150 XCTest pass,31 existing skips.
+- Earlier full Mac swift build/test:2105 Swift Testing +150 XCTest pass,31 existing skips.
 - Exact-pin Whisp Mac/iPhone Release/Vision builds pass; native CG/Metal history
   and keyboard-cycle proof plus physical acceptance are in the phone handoff.
 - UIKit1062+57 and Vision library build pass at060f8a4; later Mac-only delta
