@@ -457,9 +457,82 @@ final class CoreGraphicsRenderCache {
 
     func clearColors() {
         cgColors.removeAll(keepingCapacity: true)
+        #if os(macOS)
+        discardRowLayouts()
+        #endif
     }
 
-    /// Only short segments are cached. They are isolated BiDi cells whose
+    #if os(macOS)
+    // A viewport slot is just a lookup hint. Scrolling, selection, theme
+    // changes and host font changes can all change its layout inputs.
+    private struct RowLayout {
+        let text: NSAttributedString
+        let line: CTLine
+
+        func matches(_ other: NSAttributedString) -> Bool {
+            guard text.length == other.length,
+                  text.string.utf16.elementsEqual(other.string.utf16),
+                  text.isEqual(to: other) else { return false }
+
+            // Equal font descriptors can hide different host fallback faces.
+            // Check identity at every boundary in either attributed string.
+            var index = 0
+            while index < text.length {
+                var a = NSRange(), b = NSRange()
+                let old = text.attribute(.font, at: index, effectiveRange: &a) as? TTFont
+                let new = other.attribute(.font, at: index, effectiveRange: &b) as? TTFont
+                guard old === new else { return false }
+                index = min(NSMaxRange(a), NSMaxRange(b))
+            }
+            return true
+        }
+    }
+
+    private var rowLayouts: [RowLayout?] = []
+
+    private var rowContext: UInt64?
+
+    func prepareRows(count: Int, contextIdentity: UInt64) {
+        // Foundation can intern attribute dictionaries containing equal fonts.
+        // Also expire layouts on the renderer's theme or fallback generation
+        // change, even when the attributed input has been interned.
+        let capacity = min(256, max(0, count))
+        if rowLayouts.count != capacity || rowContext != contextIdentity {
+            rowContext = contextIdentity
+            rowLayouts = Array(repeating: nil, count: capacity)
+        }
+    }
+
+    func discardRowLayouts() {
+        rowContext = nil
+        rowLayouts.removeAll()
+    }
+
+    // Multiple segments still use the original per-segment path. Limit the
+    // retained text and run count even for unusually wide or colorful grids.
+    func singleSegmentLine(row: Int, segments: [ViewLineSegment]) -> CTLine? {
+        guard rowLayouts.indices.contains(row) else { return nil }
+        guard segments.count == 1,
+              (9...512).contains(segments[0].attributedString.length) else {
+            rowLayouts[row] = nil
+            return nil
+        }
+        let text = segments[0].attributedString
+        if let layout = rowLayouts[row], layout.matches(text) {
+            return layout.line
+        }
+        let frozen = text.copy() as! NSAttributedString
+        let line = CTLineCreateWithAttributedString(frozen)
+        if CFArrayGetCount(CTLineGetGlyphRuns(line)) <= 32 {
+            rowLayouts[row] = RowLayout(text: frozen, line: line)
+        } else {
+            rowLayouts[row] = nil
+        }
+        return line
+    }
+    #endif
+
+    /// The shared dictionary caches only short segments. They are isolated BiDi cells whose
     /// layout cost is much greater than the key-copy cost. Host fallback runs
     /// also include the font object identity because platform font equality
     /// can treat two replacement fonts with the same name and size as equal.
@@ -3395,6 +3468,8 @@ extension TerminalView {
         renderOwner.withSnapshotForDrawing(viewState: viewState) { snapshot, renderContext in
         let yOffset = renderContext.baselineOffset
         #if os(macOS)
+        coreGraphicsRenderCache.prepareRows(count: canRetainRowLayouts ? snapshot.rowCount : 0,
+                                            contextIdentity: renderContext.identity)
         let renderBufferOffset = snapshot.yDisp
         #else
         let renderBufferOffset = bufferOffset
@@ -3613,11 +3688,17 @@ extension TerminalView {
             // creation, and extract the attribute values both draw passes need
             // once per run: bridging the whole attribute dictionary per pass is
             // far more expensive than these keyed lookups.
+            #if os(macOS)
+            let singleLine = coreGraphicsRenderCache.singleSegmentLine(
+                row: row - snapshot.yDisp, segments: lineInfo.segments)
+            #else
+            let singleLine: CTLine? = nil
+            #endif
             let runAttributeKeys = coreGraphicsRenderCache.runAttributeKeys
             let preparedSegments: [(segment: ViewLineSegment, ctLine: CTLine, runs: [PreparedRun])] =
                 lineInfo.segments.compactMap { segment in
                     guard segment.attributedString.length > 0 else { return nil }
-                    let ctLine = coreGraphicsRenderCache.line(for: segment.attributedString)
+                    let ctLine = singleLine ?? coreGraphicsRenderCache.line(for: segment.attributedString)
                     guard let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] else { return nil }
                     let runs = ctRuns.map { run -> PreparedRun in
                         // Toll-free cast: no per-entry bridging.
@@ -4531,6 +4612,9 @@ extension TerminalView {
             self?.frameTick()
         }
         driver.onVisibilityChanged = { [weak self] visible in
+            #if os(macOS)
+            if !visible { self?.coreGraphicsRenderCache.discardRowLayouts() }
+            #endif
             self?.renderOwner.setTerminalVisibility(
                 visible ? .potentiallyVisible : .notVisible)
         }

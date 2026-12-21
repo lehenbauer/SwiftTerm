@@ -1021,6 +1021,18 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     }
 #endif
 
+    // AppKit can still request an offscreen draw while suspended or detached.
+    // Paint it normally without repopulating the viewport cache.
+    var canRetainRowLayouts: Bool {
+        uiShutdownState == .active && window != nil && !isHiddenOrHasHiddenAncestor
+            && frameDriver?.isVisibilitySuspended == false
+    }
+
+    open override func viewDidHide() {
+        super.viewDidHide()
+        coreGraphicsRenderCache.discardRowLayouts()
+    }
+
     /// Draws a frame as part of being unhidden.
     ///
     /// The frame driver runs on `NSView.displayLink(target:selector:)`, which
@@ -1113,6 +1125,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         refreshCachedViewState()
         frameDriver.markDirty()
         if window == nil {
+            coreGraphicsRenderCache.discardRowLayouts()
 #if canImport(MetalKit)
             stopRenderLoop()
 #endif
@@ -1306,6 +1319,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     public func updateUiClosed() -> Bool {
         guard uiShutdownState != .stopped else { return true }
         uiShutdownState = .stopping
+        coreGraphicsRenderCache.discardRowLayouts()
         frameDriver.shutdown()
 #if canImport(MetalKit)
         stopRenderLoop()

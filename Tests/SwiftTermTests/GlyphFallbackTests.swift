@@ -43,6 +43,156 @@ private final class MockFallbackProvider: TerminalGlyphFallbackProvider, @unchec
 @Suite("GlyphFallback")
 @MainActor
 struct GlyphFallbackTests {
+    @Test func viewportLayoutChecksCompleteInput() {
+        let cache = CoreGraphicsRenderCache()
+        cache.prepareRows(count: 300, contextIdentity: 1)
+        let text = NSMutableAttributedString(string: "0123456789", attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
+        let run = ViewLineSegment(column: 0, columnWidth: 1, characterCount: text.length,
+                                  attributedString: text, utf16ToCellOrdinal: Array(0..<text.length))
+        func draw() -> CTLine {
+            cache.singleSegmentLine(row: 0, segments: [run])!
+        }
+        let original = draw()
+        #expect(original === draw())
+        text.replaceCharacters(in: NSRange(location: 8, length: 1), with: "Z")
+        let edited = draw()
+        #expect(original !== edited)
+        text.addAttribute(.foregroundColor, value: NSColor.orange, range: NSRange(location: 7, length: 3))
+        let colored = draw()
+        #expect(edited !== colored)
+        text.addAttribute(.font, value: NSFont.systemFont(ofSize: 16), range: NSRange(location: 9, length: 1))
+        let changedFace = draw()
+        #expect(colored !== changedFace)
+        #expect(changedFace === draw())
+        #expect(cache.singleSegmentLine(row: 256, segments: [run]) == nil)
+        #expect(cache.singleSegmentLine(row: 255, segments: [run]) != nil)
+        #expect(cache.singleSegmentLine(row: 0, segments: [run, run]) == nil)
+        #expect(changedFace !== draw())
+        let fresh = draw()
+        cache.prepareRows(count: 1, contextIdentity: 1)
+        #expect(fresh !== draw())
+        text.mutableString.setString("12345678")
+        #expect(cache.singleSegmentLine(row: 0, segments: [run]) == nil)
+        text.mutableString.setString(String(repeating: "a", count: 513))
+        #expect(cache.singleSegmentLine(row: 0, segments: [run]) == nil)
+        #expect(cache.singleSegmentLine(row: 0, segments: []) == nil)
+    }
+
+    @Test func equalFontDescriptorsDoNotAliasDifferentFacesInsideARow() throws {
+        let cache = CoreGraphicsRenderCache()
+        cache.prepareRows(count: 1, contextIdentity: 1)
+        let first = CTFontCreateWithName("Menlo-Regular" as CFString, 13, nil)
+        let second = CTFontCreateWithGraphicsFont(CTFontCopyGraphicsFont(first, nil), 13, nil, nil)
+        // Foundation can intern attributed runs. Test the font retained at
+        // the layout boundary, then simulate a renderer generation change.
+        var suppliedFonts: [NSFont] = []
+        func draw(_ face: CTFont, _ value: String) throws -> CTLine {
+            let text = NSMutableAttributedString(string: value, attributes: [
+                .font: NSFont.systemFont(ofSize: 13)])
+            text.addAttribute(.font, value: face, range: NSRange(location: 8, length: 1))
+            suppliedFonts.append(try #require(text.attribute(.font, at: 8, effectiveRange: nil) as? NSFont))
+            let run = ViewLineSegment(column: 0, columnWidth: 1, characterCount: text.length,
+                                      attributedString: text, utf16ToCellOrdinal: Array(0..<text.length))
+            return try #require(cache.singleSegmentLine(row: 0, segments: [run]))
+        }
+        let original = try draw(first, "01234567\u{00c5}9")
+        let repeated = try draw(first, "01234567\u{00c5}9")
+        #expect(original === repeated)
+        let replaced = try draw(second, "01234567\u{00c5}9")
+        if suppliedFonts[0] !== suppliedFonts[2] { #expect(replaced !== original) }
+        cache.prepareRows(count: 1, contextIdentity: 2)
+        let regenerated = try draw(second, "01234567\u{00c5}9")
+        #expect(regenerated !== replaced)
+        let canonicallyEqual = try draw(second, "01234567\u{212b}9")
+        #expect(canonicallyEqual !== regenerated)
+    }
+
+    @Test func sameReplayReusesLayoutAndProviderReplacementInvalidatesIt() throws {
+        let view = makeView(cols: 40)
+        let cache = view.coreGraphicsRenderCache
+        let text = "test fallback \u{EA61} for longer rows"
+        let provider = MockFallbackProvider(claiming: [Self.nerdIcon])
+        view.glyphFallbackProvider = provider
+        view.feed(text: text)
+        func render() throws -> CTLine {
+            let segments = try renderFirstRow(view).segments
+            let context = SnapshotRenderContext(viewState: FrameViewState(view: view),
+                                                style: .empty,
+                                                ansiColors: view.withTerminal { $0.ansiColors },
+                                                cols: 40)
+            cache.prepareRows(count: 4, contextIdentity: context.identity)
+            return try #require(cache.singleSegmentLine(row: 0, segments: segments))
+        }
+        let original = try render()
+        view.feed(text: "\r" + text)
+        let replay = try render()
+        #expect(original === replay)
+        provider.generation += 1
+        let regenerated = try render()
+        #expect(regenerated !== replay)
+        view.glyphFallbackProvider = nil
+        let regular = try render()
+        #expect(regular !== original)
+        view.glyphFallbackProvider = provider
+        let restored = try render()
+        #expect(restored !== regular)
+        view.feed(text: "\u{1b}[2J")
+        let cleared = try render()
+        #expect(cleared !== restored)
+    }
+
+    @Test func viewportLayoutsExpireOnVisibilityChangesAndShutdown() throws {
+        let view = makeView(cols: 40)
+        view.feed(text: "test visible layout lifetime")
+        let segments = try renderFirstRow(view).segments
+        let cache = view.coreGraphicsRenderCache
+        func render() throws -> CTLine {
+            cache.prepareRows(count: 4, contextIdentity: 1)
+            return try #require(cache.singleSegmentLine(row: 0, segments: segments))
+        }
+        #expect(!view.canRetainRowLayouts)
+        view.frameDriver.setWindowAttachedOnMain(true)
+        view.frameDriver.setVisibilityOnMain(visible: true)
+        let original = try render()
+        let same = try render()
+        #expect(original === same)
+        view.frameDriver.setVisibilityOnMain(visible: false)
+        let afterOcclusion = try render()
+        #expect(original !== afterOcclusion)
+        view.viewDidHide()
+        let afterHiding = try render()
+        #expect(afterOcclusion !== afterHiding)
+        cache.clearColors()
+        let afterPalette = try render()
+        #expect(afterHiding !== afterPalette)
+        #expect(view.updateUiClosed())
+        #expect(cache.singleSegmentLine(row: 0, segments: segments) == nil)
+    }
+
+    @Test func denseRunLimitDoesNotKeepThePreviousLayout() throws {
+        let cache = CoreGraphicsRenderCache()
+        cache.prepareRows(count: 1, contextIdentity: 1)
+        let text = NSMutableAttributedString(string: String(repeating: "X", count: 64),
+                                             attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let run = ViewLineSegment(column: 0, columnWidth: 1, characterCount: text.length,
+                                  attributedString: text, utf16ToCellOrdinal: Array(0..<text.length))
+        func render() throws -> CTLine {
+            try #require(cache.singleSegmentLine(row: 0, segments: [run]))
+        }
+        let original = try render()
+        for i in stride(from: 1, to: text.length, by: 2) {
+            text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 12), range: NSRange(location: i, length: 1))
+        }
+        let dense = try render()
+        let denseAgain = try render()
+        #expect(CFArrayGetCount(CTLineGetGlyphRuns(dense)) > 32)
+        #expect(dense !== denseAgain)
+        text.setAttributes([.font: NSFont.systemFont(ofSize: 12)], range: NSRange(location: 0, length: text.length))
+        let restored = try render()
+        #expect(original !== restored)
+    }
+
     /// A Nerd Font codepoint the default monospaced system font does not have.
     static let nerdIcon: UInt32 = 0xEA61
 
