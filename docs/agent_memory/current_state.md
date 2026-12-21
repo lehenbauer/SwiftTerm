@@ -5,11 +5,12 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
-- Whisp d01d138d pins SwiftTerm 10dabb490e49ab2da7d254159b9ff2b70fa18c7d
-  for Mac Core Graphics prepared rows. See
+- Whisp 2dd1e12a pins SwiftTerm 49badf761026d594a253ab94dd703e9ebdc98337
+  for Mac selection changes during live output. See
+  `handoffs/2026-12-21-mac-live-selection.md` for the bitmap comparisons,
   `handoffs/2026-12-21-mac-prepared-rows.md` for measured costs and
   `handoffs/2026-12-21-mac-viewport-layout.md` for the original layout cache.
-- Local serial testing reported 2,116 Swift Testing cases and 150 XCTest cases,
+- Local serial testing reported 2,117 Swift Testing cases and 150 XCTest cases,
   followed by Whisp builds for Mac, iOS simulator and visionOS simulator.
   The WebAssembly workflow still reports the Embedded Swift encoder and
   decoder errors in TerminalInspection.swift seen at the previous pin.
