@@ -468,6 +468,7 @@ final class CoreGraphicsRenderCache {
     private struct RowLayout {
         let text: NSAttributedString
         let line: CTLine
+        var prepared: PreparedRow?
 
         func matches(_ other: NSAttributedString) -> Bool {
             guard text.length == other.length,
@@ -488,9 +489,36 @@ final class CoreGraphicsRenderCache {
         }
     }
 
+    // Row revisions are local to a snapshot row. Never keep the snapshot
+    // alive, or let a replacement row with the same revision hit this slot.
+    private struct PreparedRow {
+        weak var owner: TerminalSnapshot.Row?
+        let revision: UInt64
+        let absoluteRow: Int
+        let info: ViewLineInfo
+    }
+
     private var rowLayouts: [RowLayout?] = []
 
     private var rowContext: UInt64?
+
+    func prepareRows(count: Int, context: SnapshotRenderContext) {
+        // The attribute cache identity alone doesn't cover cell mapping,
+        // shape substitution, link policy or the individual font instances.
+        var key = Hasher()
+        key.combine(context.identity)
+        key.combine(context.cols)
+        key.combine(ObjectIdentifier(context.fonts.normal))
+        key.combine(ObjectIdentifier(context.fonts.bold))
+        key.combine(ObjectIdentifier(context.fonts.italic))
+        key.combine(ObjectIdentifier(context.fonts.boldItalic))
+        key.combine(context.customBlockGlyphs)
+        key.combine(context.textBlinkVisible)
+        key.combine(context.commandActive)
+        key.combine(context.linkHighlightMode)
+        key.combine(context.enableOsc8Hyperlinks)
+        prepareRows(count: count, contextIdentity: UInt64(bitPattern: Int64(key.finalize())))
+    }
 
     func prepareRows(count: Int, contextIdentity: UInt64) {
         // Foundation can intern attribute dictionaries containing equal fonts.
@@ -508,6 +536,36 @@ final class CoreGraphicsRenderCache {
         rowLayouts.removeAll()
     }
 
+    func prepareRow(_ row: TerminalSnapshot.Row, absoluteRow: Int, viewportRow: Int,
+                    context: SnapshotRenderContext, hasKittyPlacements: Bool,
+                    build: () -> ViewLineInfo) -> (ViewLineInfo, CTLine?) {
+        guard rowLayouts.indices.contains(viewportRow) else { return (build(), nil) }
+        let eligible = row.bidiLayout == nil && row.images.isEmpty && !hasKittyPlacements
+            && context.selection.columns(forRow: absoluteRow) == nil
+            && context.linkHighlightRange?.contains(where: { $0.row == absoluteRow }) != true
+        if eligible, let layout = rowLayouts[viewportRow], let saved = layout.prepared,
+           saved.owner === row, saved.revision == row.revision, saved.absoluteRow == absoluteRow {
+            return (saved.info, layout.line)
+        }
+
+        // A rewrite can still produce identical attributed text. Keep the
+        // exact layout check on misses and refresh the cell map independently.
+        let info = build()
+        let line = singleSegmentLine(row: viewportRow, segments: info.segments)
+        if eligible, let frozen = rowLayouts[viewportRow]?.text,
+           info.images?.isEmpty != false, info.kittyPlaceholders.isEmpty,
+           info.blockElements.isEmpty, info.powerlineGlyphs.isEmpty, info.boxDrawings.count <= 32 {
+            let segment = info.segments[0]
+            var saved = info
+            saved.segments = [ViewLineSegment(column: segment.column, columnWidth: segment.columnWidth,
+                                              characterCount: segment.characterCount, attributedString: frozen,
+                                              utf16ToCellOrdinal: segment.utf16ToCellOrdinal)]
+            rowLayouts[viewportRow]?.prepared = PreparedRow(owner: row, revision: row.revision,
+                                                           absoluteRow: absoluteRow, info: saved)
+        }
+        return (info, line)
+    }
+
     // Multiple segments still use the original per-segment path. Limit the
     // retained text and run count even for unusually wide or colorful grids.
     func singleSegmentLine(row: Int, segments: [ViewLineSegment]) -> CTLine? {
@@ -519,6 +577,7 @@ final class CoreGraphicsRenderCache {
         }
         let text = segments[0].attributedString
         if let layout = rowLayouts[row], layout.matches(text) {
+            rowLayouts[row]?.prepared = nil
             return layout.line
         }
         let frozen = text.copy() as! NSAttributedString
@@ -3469,7 +3528,7 @@ extension TerminalView {
         let yOffset = renderContext.baselineOffset
         #if os(macOS)
         coreGraphicsRenderCache.prepareRows(count: canRetainRowLayouts ? snapshot.rowCount : 0,
-                                            contextIdentity: renderContext.identity)
+                                            context: renderContext)
         let renderBufferOffset = snapshot.yDisp
         #else
         let renderBufferOffset = bufferOffset
@@ -3671,8 +3730,17 @@ extension TerminalView {
                 continue
             } 
             #endif
+            #if os(macOS)
+            let (lineInfo, singleLine) = coreGraphicsRenderCache.prepareRow(
+                snapshotRow, absoluteRow: row, viewportRow: row - snapshot.yDisp,
+                context: renderContext, hasKittyPlacements: hasKittyPlacements) {
+                    textBuilder.buildAttributedString(row: snapshotRow, absoluteRow: row, context: renderContext)
+                }
+            #else
             let lineInfo = textBuilder.buildAttributedString(row: snapshotRow, absoluteRow: row,
                                                              context: renderContext)
+            let singleLine: CTLine? = nil
+            #endif
             let rowBase = lineOrigin.y + cellDimension.height
             var otherImages: [SnapshotImage] = []
             if let images = lineInfo.images {
@@ -3688,12 +3756,6 @@ extension TerminalView {
             // creation, and extract the attribute values both draw passes need
             // once per run: bridging the whole attribute dictionary per pass is
             // far more expensive than these keyed lookups.
-            #if os(macOS)
-            let singleLine = coreGraphicsRenderCache.singleSegmentLine(
-                row: row - snapshot.yDisp, segments: lineInfo.segments)
-            #else
-            let singleLine: CTLine? = nil
-            #endif
             let runAttributeKeys = coreGraphicsRenderCache.runAttributeKeys
             let preparedSegments: [(segment: ViewLineSegment, ctLine: CTLine, runs: [PreparedRun])] =
                 lineInfo.segments.compactMap { segment in

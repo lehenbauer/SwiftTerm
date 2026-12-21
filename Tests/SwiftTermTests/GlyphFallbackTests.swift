@@ -43,6 +43,131 @@ private final class MockFallbackProvider: TerminalGlyphFallbackProvider, @unchec
 @Suite("GlyphFallback")
 @MainActor
 struct GlyphFallbackTests {
+    @Test func preparedRowsFollowSnapshotAndLayoutLifetime() throws {
+        let view = makeView(cols: 40)
+        let cache = view.coreGraphicsRenderCache
+        var snapshot = TerminalSnapshot()
+        var builds = 0
+        func draw(_ absolute: Int = 0) throws -> (ViewLineInfo, CTLine?) {
+            view.withTerminal { terminal in
+                _ = snapshot.refresh(terminal: terminal, viewState: FrameViewState(view: view),
+                                     selection: .empty, deferBidiTypesetting: false)
+            }
+            let row = try #require(snapshot.rows.first)
+            let context = try #require(snapshot.renderContext)
+            cache.prepareRows(count: 4, context: context)
+            return cache.prepareRow(row, absoluteRow: absolute, viewportRow: 0,
+                                    context: context, hasKittyPlacements: false) {
+                builds += 1
+                return view.textBuilder.buildAttributedString(row: row, absoluteRow: absolute, context: context)
+            }
+        }
+
+        let text = "│ prepared text e\u{301} and cells"
+        view.feed(text: text)
+        let original = try draw()
+        let hit = try draw()
+        #expect(builds == 1)
+        #expect(hit.1 != nil && hit.1 === original.1)
+        #expect(hit.0.boxDrawings.map(\.column) == [0])
+        #expect(hit.0.segments[0].utf16ToCellOrdinal == original.0.segments[0].utf16ToCellOrdinal)
+        #expect(!(hit.0.segments[0].attributedString is NSMutableAttributedString))
+
+        weak var previous = snapshot.rows.first
+        snapshot = TerminalSnapshot()
+        #expect(previous == nil)
+        _ = try draw()
+        #expect(builds == 2)
+        view.feed(text: "\r" + text)
+        let rewrite = try draw()
+        #expect(builds == 3)
+        #expect(rewrite.1 === hit.1)
+        view.feed(text: "\rX")
+        let edited = try draw()
+        #expect(builds == 4)
+        #expect(edited.0.boxDrawings.isEmpty)
+        #expect(edited.1 !== rewrite.1)
+        _ = try draw(1)
+        #expect(builds == 5)
+        cache.clearColors()
+        _ = try draw(1)
+        #expect(builds == 6)
+        cache.discardRowLayouts()
+        _ = try draw(1)
+        _ = try draw(1)
+        #expect(builds == 7)
+    }
+
+    @Test func preparedRowsRespectDynamicContentAndPolicy() throws {
+        let view = makeView(cols: 48)
+        let provider = MockFallbackProvider(claiming: [Self.nerdIcon])
+        view.glyphFallbackProvider = provider
+        view.feed(text: "glyph \u{EA61} │ \u{1b}[5mblinking\u{1b}[0m cells")
+        let snapshot = TerminalSnapshot()
+        view.withTerminal { terminal in
+            _ = snapshot.refresh(terminal: terminal, viewState: FrameViewState(view: view),
+                                 selection: .empty, deferBidiTypesetting: false)
+        }
+        let row = try #require(snapshot.rows.first)
+        let cache = view.coreGraphicsRenderCache
+        var style = SnapshotStyle.empty
+        func rebuilt(kitty: Bool = false, count: Int = 4) -> Bool {
+            let context = SnapshotRenderContext(viewState: FrameViewState(view: view), style: style,
+                                                ansiColors: snapshot.ansiColors, cols: 48)
+            cache.prepareRows(count: count, context: context)
+            var built = false
+            _ = cache.prepareRow(row, absoluteRow: 0, viewportRow: 0, context: context,
+                                 hasKittyPlacements: kitty) {
+                built = true
+                return view.textBuilder.buildAttributedString(row: row, absoluteRow: 0, context: context)
+            }
+            return built
+        }
+        #expect(rebuilt())
+        #expect(!rebuilt())
+        provider.generation += 1
+        #expect(rebuilt())
+        style.textBlinkVisible = false
+        #expect(rebuilt())
+        #expect(!rebuilt())
+        style.commandActive = true
+        #expect(rebuilt())
+        style.linkHighlightRange = [.init(row: 0, range: 0..<5)]
+        #expect(rebuilt())
+        #expect(rebuilt())
+        style.linkHighlightRange = nil
+        style.selectionActive = true
+        style.selectionEnd = Position(col: 4, row: 0)
+        #expect(rebuilt())
+        #expect(rebuilt())
+        style.selectionActive = false
+        #expect(rebuilt())
+        #expect(!rebuilt())
+        #expect(rebuilt(kitty: true))
+        #expect(rebuilt())
+        row.images = [SnapshotImage(TerminalView.AppleImage(
+            image: NSImage(size: NSSize(width: 1, height: 1)), width: 1, height: 1, onCol: 0))]
+        #expect(rebuilt())
+        #expect(rebuilt())
+        row.images.removeAll()
+        #expect(rebuilt())
+        #expect(rebuilt(count: 0))
+        #expect(rebuilt(count: 0))
+        #expect(rebuilt())
+        for (text, cacheable) in [(String(repeating: "─", count: 32), true),
+                                  (String(repeating: "─", count: 33), false),
+                                  ("a full block █ with text", false),
+                                  ("a wide 字 with text", false)] {
+            view.feed(text: "\r\u{1b}[2K" + text)
+            view.withTerminal { terminal in
+                _ = snapshot.refresh(terminal: terminal, viewState: FrameViewState(view: view),
+                                     selection: .empty, deferBidiTypesetting: false)
+            }
+            #expect(rebuilt())
+            #expect(rebuilt() == !cacheable)
+        }
+    }
+
     @Test func viewportLayoutChecksCompleteInput() {
         let cache = CoreGraphicsRenderCache()
         cache.prepareRows(count: 300, contextIdentity: 1)
