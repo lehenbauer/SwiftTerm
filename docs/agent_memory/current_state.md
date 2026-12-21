@@ -5,10 +5,11 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
-- Whisp 562553fb pins SwiftTerm 89f8a941f0524b2392b8a476da738b0b7fa3883a
-  for Mac Core Graphics viewport layout reuse. Evidence in
-  `handoffs/2026-12-21-mac-viewport-layout.md`.
-- The published revision passed 2,114 Swift Testing and 150 XCTest cases,
+- Whisp d01d138d pins SwiftTerm 10dabb490e49ab2da7d254159b9ff2b70fa18c7d
+  for Mac Core Graphics prepared rows. See
+  `handoffs/2026-12-21-mac-prepared-rows.md` for measured costs and
+  `handoffs/2026-12-21-mac-viewport-layout.md` for the original layout cache.
+- Local serial testing reported 2,116 Swift Testing cases and 150 XCTest cases,
   followed by Whisp builds for Mac, iOS simulator and visionOS simulator.
   The WebAssembly workflow still reports the Embedded Swift encoder and
   decoder errors in TerminalInspection.swift seen at the previous pin.
