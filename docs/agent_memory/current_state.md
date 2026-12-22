@@ -5,6 +5,11 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
+- [Synchronized Mac drawing and scrolling](handoffs/2026-12-22-mac-scrolling.md)
+  covers 7932404. Keep the real caret repaint on unchanged output and
+  rebind moved layouts only after matching source identity and generation.
+  The MBP accepted both builds. Whole-client CPU savings remain unproven.
+
 - [Mac partial repaint](handoffs/2026-12-22-mac-glyph-ink/README.md)
   covers glyph overhang from changed and unchanged rows in Core Graphics.
   Keep the retained bitmap regression when narrowing synchronized redraws.
