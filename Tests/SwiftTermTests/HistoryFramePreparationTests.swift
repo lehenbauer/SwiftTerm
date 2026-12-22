@@ -223,7 +223,7 @@ struct HistoryFramePreparationTests {
         #expect(try #require(prepare(view)).region == view.bounds)
     }
 
-    @Test func synchronizedCursorUpdatesKeepMainEffectsWithoutGridDamage() throws {
+    @Test func synchronizedCursorUpdatesKeepDisplayCallbacksWithCellDamage() throws {
         let view = try batchView()
         view.notifyUpdateChanges = true
         let caret = try #require(view.caretView)
@@ -231,20 +231,34 @@ struct HistoryFramePreparationTests {
         for (row, col, visible) in [(7, 2, true), (12, 7, true), (12, 7, false), (8, 1, true)] {
             let show = visible ? "h" : "l"
             let frame = try batch(view, "\u{1b}[39m\u{1b}[49m\u{1b}[0m\u{1b}[\(row);\(col)H\u{1b}[?25\(show)")
-            #expect(frame.region == nil)
             #expect(frame.mainEffects.rangeChanged == FrameChangedRange(start: 0, end: 19))
             view.applyFrameSideEffects(frame.mainEffects)
             view.updateCursorPosition(from: frame.cursor, rowCount: frame.cursorRowCount)
             view.submitFrameDraw(frame)
+            #expect(frame.region == caret.frame.integral.intersection(view.bounds))
             #expect((caret.superview === view) == visible)
             #expect(caret.frame.origin.x == CGFloat(col - 1) * cell.width)
             #expect(caret.frame.origin.y == view.frame.height - CGFloat(row) * cell.height)
         }
         let empty = try batch(view, "")
-        #expect(empty.region == nil)
+        #expect(empty.region == caret.frame.integral.intersection(view.bounds))
         view.submitFrameDraw(empty)
         let edit = try batch(view, "A")
         #expect(try #require(edit.region).height == 3 * cell.height)
+    }
+
+    @Test func synchronizedDiagonalStrokesKeepFullGridUntilErased() throws {
+        let view = try batchView()
+        for stroke in ["╱", "╲", "╳"] {
+            for text in ["\u{1b}[6;2H" + stroke, "\u{1b}[6;2H", "\u{1b}[7;1H!", "\u{1b}[6;1H\u{1b}[2K"] {
+                let frame = try batch(view, text)
+                #expect(frame.region == view.bounds)
+                view.submitFrameDraw(frame)
+            }
+            let next = try batch(view, "A")
+            #expect(try #require(next.region).height < view.bounds.height)
+            view.submitFrameDraw(next)
+        }
     }
 
     @Test func cursorOnlyBatchCannotHideUnsubmittedOrPendingTextDamage() throws {

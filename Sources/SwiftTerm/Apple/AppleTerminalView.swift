@@ -4382,12 +4382,10 @@ extension TerminalView {
 #endif
         if let region = prepared.region {
             setNeedsDisplay(region)
-        }
 #if os(macOS)
-        // A proven unchanged grid carries the previous damage forward.
-        // AppKit still owns any rectangles pending from earlier submissions.
-        submittedMirrorFrame = prepared.mirrorFrame
+            submittedMirrorFrame = prepared.mirrorFrame
 #endif
+        }
     }
 
 #if canImport(MetalKit)
@@ -4444,19 +4442,9 @@ extension TerminalView {
         } else if cursor.hidden && caretView.superview == self {
             caretView.removeFromSuperview()
         }
-        let doublePosition = cursor.renderMode == .single ? 1.0 : 2.0
-        #if os(iOS) || os(visionOS)
-        let offset = cellDimension.height * CGFloat(cursor.absoluteRow)
-        let lineOrigin = CGPoint(x: 0, y: offset)
-        #else
-        let offset = cellDimension.height * CGFloat(cursor.screenRow + 1)
-        let lineOrigin = CGPoint(x: 0, y: frame.height - offset)
-        #endif
-        caretView.frame.origin = CGPoint(
-            x: lineOrigin.x + cellDimension.width * doublePosition * CGFloat(cursor.visualCol),
-            y: lineOrigin.y)
-        caretView.frame.size.width = cellDimension.width * doublePosition *
-            CGFloat(cursor.columnWidth)
+        let rect = cursor.cellRect(cell: cellDimension, frameHeight: frame.height)
+        caretView.frame.origin = rect.origin
+        caretView.frame.size.width = rect.width
         caretView.powerlineRenderMode = cursor.renderMode
         caretView.setText(cursor.renderData)
     }

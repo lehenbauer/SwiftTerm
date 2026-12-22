@@ -136,6 +136,18 @@ struct SnapshotCursor {
     var renderData: CaretRenderData
 
     var character: Character { renderData.character }
+
+    /// The same logical cell supplies the caret position and Mac damage.
+    func cellRect(cell: CGSize, frameHeight: CGFloat) -> CGRect {
+        let width = cell.width * (renderMode == .single ? 1 : 2)
+#if os(iOS) || os(visionOS)
+        let y = cell.height * CGFloat(absoluteRow)
+#else
+        let y = frameHeight - cell.height * CGFloat(screenRow + 1)
+#endif
+        return CGRect(x: width * CGFloat(visualCol), y: y,
+                      width: width * CGFloat(columnWidth), height: cell.height)
+    }
 }
 
 final class TerminalSnapshot {
@@ -164,6 +176,9 @@ final class TerminalSnapshot {
         // A single non-ASCII scalar can cross a row boundary even without
         // combining marks. Multi-scalar cells are tracked by resolvedText.
         var mayOverhang = false
+        // A clipped diagonal can rasterize differently at the clip edge.
+        // Remember it during the existing cell scan, including on reused rows.
+        var hasDiagonalStroke = false
 #endif
 
         init (source: BufferLine, borrowing: Bool = false,
@@ -527,6 +542,7 @@ final class TerminalSnapshot {
                 if destination.mayOverhang { pendingInk.adjacent = true }
                 if !destination.resolvedText.isEmpty { pendingInk.stacked = true }
                 destination.mayOverhang = false
+                destination.hasDiagonalStroke = false
 #endif
                 destination.line.copyForSnapshot(from: source, arena: snapshotArena)
                 destination.recordSource(source)
@@ -539,6 +555,9 @@ final class TerminalSnapshot {
 #if os(macOS)
                     if cell.packed.contentTag == .codepoint && cell.packed.content > 127 {
                         destination.mayOverhang = true
+                        if (0x2571...0x2573).contains(cell.packed.content) {
+                            destination.hasDiagonalStroke = true
+                        }
                     }
 #endif
                     if !cell.isSimpleRune {
@@ -610,7 +629,8 @@ final class TerminalSnapshot {
 #endif
             }
 #if os(macOS)
-            if ordinaryGrid && (destination.bidiLayout != nil || destination.line.renderMode != .single) {
+            if ordinaryGrid && (destination.hasDiagonalStroke || destination.bidiLayout != nil ||
+                                destination.line.renderMode != .single) {
                 ordinaryGrid = false
             }
 #endif

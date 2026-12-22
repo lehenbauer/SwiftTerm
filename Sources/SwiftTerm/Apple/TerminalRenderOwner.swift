@@ -627,7 +627,6 @@ final class TerminalRenderOwner: Sendable {
                 session.lastCGRefreshGeneration = terminal.fullRefreshGeneration
                 session.lastCGHistoryAnchor = historyAnchor
             }
-            var unchangedGrid = false
 #endif
             var result: TerminalView.PreparedFrame
             if let (rowStart, rowEnd) = terminal.getUpdateRange() {
@@ -648,6 +647,7 @@ final class TerminalRenderOwner: Sendable {
                 let damage = batch && !historyFrameChanged && resizedTo == nil &&
                     rowStart == 0 && rowEnd == terminal.rows - 1 && !ink.stacked
                     ? session.snapshot.mirrorDamage : .unknown
+                var unchangedGrid = false
                 var limited = false
                 switch damage {
                 case .unchanged:
@@ -677,9 +677,19 @@ final class TerminalRenderOwner: Sendable {
                 }
 
                 if unchangedGrid {
-                    // The caret is a separate AppKit view. Keep the frame,
-                    // cursor and main effects, but add no grid invalidation.
-                    region = nil
+                    // A caret subview update alone can omit the terminal's
+                    // display callback. Preserve that callback for observers
+                    // with a real cell repaint, including a hidden caret.
+                    // Enclose fractional cell edges for both 1x and 2x surfaces.
+                    let state = request.viewState
+                    let cell = session.snapshot.cursor?.cellRect(
+                        cell: state.cellDimension, frameHeight: state.viewFrameHeight
+                    ).integral.intersection(state.viewBounds)
+                    if let cell, !cell.isEmpty {
+                        region = cell
+                    } else {
+                        region = state.viewBounds
+                    }
                 } else if buffer.yDisp != buffer.yBase {
                     // Update ranges normally use live-screen coordinates;
                     // translate from yBase, not yDisp. A paragraph can extend
@@ -780,10 +790,7 @@ final class TerminalRenderOwner: Sendable {
             result.resizedTo = resizedTo.map { (cols: $0.cols, rows: $0.rows) }
 #if os(macOS)
             result.scroller = scrollerState
-            // A no-range preparation alone cannot establish a baseline.
-            if result.region != nil || unchangedGrid {
-                result.mirrorFrame = session.snapshot.mirrorFrame
-            }
+            result.mirrorFrame = session.snapshot.mirrorFrame
             result.mainEffects.selection = selectionState
 #endif
             return result
