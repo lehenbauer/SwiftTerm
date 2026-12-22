@@ -4382,10 +4382,12 @@ extension TerminalView {
 #endif
         if let region = prepared.region {
             setNeedsDisplay(region)
-#if os(macOS)
-            submittedMirrorFrame = prepared.mirrorFrame
-#endif
         }
+#if os(macOS)
+        // A proven unchanged grid carries the previous damage forward.
+        // AppKit still owns any rectangles pending from earlier submissions.
+        submittedMirrorFrame = prepared.mirrorFrame
+#endif
     }
 
 #if canImport(MetalKit)

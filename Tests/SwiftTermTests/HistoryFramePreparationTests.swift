@@ -223,6 +223,48 @@ struct HistoryFramePreparationTests {
         #expect(try #require(prepare(view)).region == view.bounds)
     }
 
+    @Test func synchronizedCursorUpdatesKeepMainEffectsWithoutGridDamage() throws {
+        let view = try batchView()
+        view.notifyUpdateChanges = true
+        let caret = try #require(view.caretView)
+        let cell = try #require(view.cellDimension)
+        for (row, col, visible) in [(7, 2, true), (12, 7, true), (12, 7, false), (8, 1, true)] {
+            let show = visible ? "h" : "l"
+            let frame = try batch(view, "\u{1b}[39m\u{1b}[49m\u{1b}[0m\u{1b}[\(row);\(col)H\u{1b}[?25\(show)")
+            #expect(frame.region == nil)
+            #expect(frame.mainEffects.rangeChanged == FrameChangedRange(start: 0, end: 19))
+            view.applyFrameSideEffects(frame.mainEffects)
+            view.updateCursorPosition(from: frame.cursor, rowCount: frame.cursorRowCount)
+            view.submitFrameDraw(frame)
+            #expect((caret.superview === view) == visible)
+            #expect(caret.frame.origin.x == CGFloat(col - 1) * cell.width)
+            #expect(caret.frame.origin.y == view.frame.height - CGFloat(row) * cell.height)
+        }
+        let empty = try batch(view, "")
+        #expect(empty.region == nil)
+        view.submitFrameDraw(empty)
+        let edit = try batch(view, "A")
+        #expect(try #require(edit.region).height == 3 * cell.height)
+    }
+
+    @Test func cursorOnlyBatchCannotHideUnsubmittedOrPendingTextDamage() throws {
+        let view = try batchView()
+        _ = try batch(view, "X")
+        let afterDrop = try batch(view, "")
+        #expect(afterDrop.region == view.bounds)
+        view.submitFrameDraw(afterDrop)
+        view.feed(text: "\u{1b}[10;1HY")
+        let pending = try batch(view, "\u{1b}[3;1H")
+        #expect(try #require(pending.region).height == 3 * view.cellDimension.height)
+        view.submitFrameDraw(pending)
+        view.selectAll()
+        let selection = try batch(view, "")
+        #expect(selection.region == view.bounds)
+        view.submitFrameDraw(selection)
+        let whileSelected = try batch(view, "")
+        #expect(whileSelected.region == view.bounds)
+    }
+
     @Test func synchronizedMirrorKeepsUncertainAndExplicitDamage() throws {
         let view = try batchView()
         func full(_ text: String) throws {
@@ -230,7 +272,9 @@ struct HistoryFramePreparationTests {
             #expect(frame.region == view.bounds)
             view.submitFrameDraw(frame)
         }
+        view.requestFullDisplayRefresh()
         try full("")
+        view.withTerminal { $0.refresh(startRow: 7, endRow: 7) }
         try full("\u{1b}[8;1H")
         try full("\u{1b}[1;1HX\u{1b}[19;1HY")
         try full("\u{1b}[4;1HX\u{1b}[12;1HY") // Eleven rows with padding.

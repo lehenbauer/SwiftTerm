@@ -336,7 +336,12 @@ final class TerminalSnapshot {
     // all break the chain between snapshot revisions and AppKit damage.
     final class MirrorFrame: Sendable {}
     private(set) var mirrorFrame: MirrorFrame?
-    private(set) var revisedMirrorRows: ClosedRange<Int>?
+    enum MirrorDamage {
+        case unknown
+        case unchanged
+        case rows(ClosedRange<Int>)
+    }
+    private(set) var mirrorDamage: MirrorDamage = .unknown
 
     func takeInkDamage() -> InkDamage {
         defer { pendingInk = InkDamage() }
@@ -488,7 +493,7 @@ final class TerminalSnapshot {
 #if os(macOS)
         let previousFrame = mirrorFrame
         mirrorFrame = nil
-        revisedMirrorRows = nil
+        mirrorDamage = .unknown
         var ordinaryGrid = preparingMirrorFrame && !selection.active &&
             !hasAnyImages && yBase == yDisp && visibleCount == terminal.rows &&
             rowCount == terminal.rows
@@ -621,7 +626,7 @@ final class TerminalSnapshot {
         if ordinaryGrid && pendingBidi.isEmpty && kitty.renderSnapshot.placements.isEmpty {
             mirrorFrame = MirrorFrame()
             if let previousFrame, previousFrame === viewState.submittedMirrorFrame,
-               firstRevision <= lastRevision, !appearanceChanged, !bidiInputsChanged,
+               !appearanceChanged, !bidiInputsChanged,
                let previous = renderContext, previous.identity == context.identity,
                previous.cols == cols, previous.viewBounds == context.viewBounds,
                previous.cellDimension == context.cellDimension,
@@ -629,7 +634,8 @@ final class TerminalSnapshot {
                previous.fontSmoothing == context.fontSmoothing,
                previous.customBlockGlyphs == context.customBlockGlyphs,
                previous.antiAliasCustomBlockGlyphs == context.antiAliasCustomBlockGlyphs {
-                revisedMirrorRows = firstRevision...lastRevision
+                mirrorDamage = firstRevision <= lastRevision
+                    ? .rows(firstRevision...lastRevision) : .unchanged
             }
         }
 #endif

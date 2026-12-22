@@ -627,6 +627,7 @@ final class TerminalRenderOwner: Sendable {
                 session.lastCGRefreshGeneration = terminal.fullRefreshGeneration
                 session.lastCGHistoryAnchor = historyAnchor
             }
+            var unchangedGrid = false
 #endif
             var result: TerminalView.PreparedFrame
             if let (rowStart, rowEnd) = terminal.getUpdateRange() {
@@ -644,14 +645,21 @@ final class TerminalRenderOwner: Sendable {
                 var redrawEnd = rowEnd
                 // Narrow the paint only. Keep the original observer range,
                 // paragraph expansion and overhanging-glyph safeguards.
-                let revised = batch && !historyFrameChanged && resizedTo == nil &&
-                    rowStart == 0 && rowEnd == terminal.rows - 1
-                    ? session.snapshot.revisedMirrorRows : nil
-                if let revised {
+                let damage = batch && !historyFrameChanged && resizedTo == nil &&
+                    rowStart == 0 && rowEnd == terminal.rows - 1 && !ink.stacked
+                    ? session.snapshot.mirrorDamage : .unknown
+                var limited = false
+                switch damage {
+                case .unchanged:
+                    unchangedGrid = true
+                case .rows(let revised):
+                    limited = true
                     redrawStart = revised.lowerBound
                     redrawEnd = revised.upperBound
+                case .unknown:
+                    break
                 }
-                if !buffer.lines.isEmpty, rowStart >= 0, rowEnd >= rowStart,
+                if !unchangedGrid, !buffer.lines.isEmpty, rowStart >= 0, rowEnd >= rowStart,
                    rowEnd < terminal.rows {
                     let maxRow = buffer.lines.count - 1
                     let absoluteStart = max(0, min(buffer.yDisp + redrawStart, maxRow))
@@ -668,7 +676,11 @@ final class TerminalRenderOwner: Sendable {
                         dependencies.upperBound - buffer.yDisp)
                 }
 
-                if buffer.yDisp != buffer.yBase {
+                if unchangedGrid {
+                    // The caret is a separate AppKit view. Keep the frame,
+                    // cursor and main effects, but add no grid invalidation.
+                    region = nil
+                } else if buffer.yDisp != buffer.yBase {
                     // Update ranges normally use live-screen coordinates;
                     // translate from yBase, not yDisp. A paragraph can extend
                     // into visible history, so expand its dependencies before
@@ -695,12 +707,12 @@ final class TerminalRenderOwner: Sendable {
                 } else {
                     // The rectangle already includes one row below. Include
                     // the row above for ascenders in the old or new text.
-                    if !metalActive && (ink.adjacent || revised != nil) {
+                    if !metalActive && (ink.adjacent || limited) {
                         redrawStart = max(0, redrawStart - 1)
                     }
                     // Only small synchronized edits were qualified. Count
                     // both neighbor rows and any paragraph expansion.
-                    let largeBatch = revised != nil &&
+                    let largeBatch = limited &&
                         min(terminal.rows, redrawEnd + 2) - redrawStart > 10
                     let cellHeight = request.viewState.cellDimension.height
                     let width = request.viewState.viewBounds.width
@@ -768,7 +780,10 @@ final class TerminalRenderOwner: Sendable {
             result.resizedTo = resizedTo.map { (cols: $0.cols, rows: $0.rows) }
 #if os(macOS)
             result.scroller = scrollerState
-            result.mirrorFrame = session.snapshot.mirrorFrame
+            // A no-range preparation alone cannot establish a baseline.
+            if result.region != nil || unchangedGrid {
+                result.mirrorFrame = session.snapshot.mirrorFrame
+            }
             result.mainEffects.selection = selectionState
 #endif
             return result
