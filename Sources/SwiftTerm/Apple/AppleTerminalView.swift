@@ -3508,7 +3508,6 @@ extension TerminalView {
     }
 
     
-    // TODO: this should not render any lines outside the dirtyRect
     func drawTerminalContents (dirtyRect: TTRect, context: CGContext, bufferOffset: Int)
     {
         // The Core Graphics draw: glyph shaping and painting from the snapshot,
@@ -3553,8 +3552,9 @@ extension TerminalView {
         // On Mac, we are drawing the terminal buffer
         let cellHeight = cellDimension.height
         let boundsMaxY = bounds.maxY
-        let firstRow = snapshot.yDisp+Int ((boundsMaxY-dirtyRect.maxY)/cellHeight)
-        let lastRow = snapshot.yDisp+Int((boundsMaxY-dirtyRect.minY)/cellHeight)
+        let drawingRows = snapshot.drawingRows(
+            top: (boundsMaxY - dirtyRect.maxY) / cellHeight,
+            bottom: (boundsMaxY - dirtyRect.minY) / cellHeight)
         #endif
 
         let kittyRenderSnapshot = snapshot.kitty.renderSnapshot
@@ -3670,13 +3670,21 @@ extension TerminalView {
         }
         #endif
 
-        for row in firstRow...lastRow {
+#if os(macOS)
+        let contributors = snapshot.contributingRows(for: drawingRows)
+#else
+        let contributors = firstRow...lastRow
+#endif
+        for row in contributors {
             if row < 0 {
                 continue
             }
             guard let snapshotRow = snapshot.row(atAbsolute: row) else {
                 continue
             }
+#if os(macOS)
+            if !drawingRows.contains(row) && snapshotRow.resolvedText.isEmpty { continue }
+#endif
             let renderMode = snapshotRow.line.renderMode
             let lineOffset = calcLineOffset(forRow: row)
             let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset)

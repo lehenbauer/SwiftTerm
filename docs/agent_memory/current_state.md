@@ -5,18 +5,21 @@ constraints live in `decisions.md`.
 
 ## Branches and pins
 
-- Whisp c6bead33 pins SwiftTerm 5d92346653e0cc4413ffb850335f807fcafbfb9d
+- [Mac partial repaint](handoffs/2026-12-22-mac-glyph-ink/README.md)
+  covers glyph overhang from changed and unchanged rows in Core Graphics.
+  Keep the retained bitmap regression when narrowing synchronized redraws.
+- Whisp c6bead33 pinned SwiftTerm 5d92346653e0cc4413ffb850335f807fcafbfb9d
   for literal UIKit periods. Empty replacements insert text. A bare dot
   after deleting a space is eligible for split automatic punctuation only
   until the next main-queue turn. Preserve the double-space tests in
   MirrorHostPolicyTests. The Duo simulator reported 1,070 Swift Testing
   cases and 63 XCTest cases. Opt-in counters matched the onscreen tap
-  fixture. Physical acceptance is pending.
+  fixture. The Duo passed both period cases and double space.
 - Mac selection during live output is covered in
   `handoffs/2026-12-21-mac-live-selection.md` for the bitmap comparisons,
   `handoffs/2026-12-21-mac-prepared-rows.md` for measured costs and
   `handoffs/2026-12-21-mac-viewport-layout.md` for the original layout cache.
-- Local serial testing reported 2,117 Swift Testing cases and 150 XCTest cases,
+- Local serial testing reported 2,120 Swift Testing cases and 150 XCTest cases,
   followed by Whisp builds for Mac, iOS simulator and visionOS simulator.
   The WebAssembly workflow still reports the Embedded Swift encoder and
   decoder errors in TerminalInspection.swift seen at the previous pin.

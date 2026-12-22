@@ -160,6 +160,11 @@ final class TerminalSnapshot {
         var resolvedText: [Int: String]
         var images: [SnapshotImage]
         var revision: UInt64
+#if os(macOS)
+        // A single non-ASCII scalar can cross a row boundary even without
+        // combining marks. Multi-scalar cells are tracked by resolvedText.
+        var mayOverhang = false
+#endif
 
         init (source: BufferLine, borrowing: Bool = false,
               snapshotArena: CellArena? = nil) {
@@ -316,6 +321,41 @@ final class TerminalSnapshot {
     var kitty = SnapshotKitty()
     var ansiColors: [Color] = []
     var cgRegion: CGRect?
+#if os(macOS)
+    struct InkDamage {
+        var adjacent = false
+        var stacked = false
+    }
+
+    // A cursor query may refresh the snapshot before frame preparation.
+    // Retain the erased glyph's extent until a frame consumes the damage.
+    private var pendingInk = InkDamage()
+    private var hasStackedText = false
+
+    func takeInkDamage() -> InkDamage {
+        defer { pendingInk = InkDamage() }
+        return pendingInk
+    }
+
+    /// An unchanged row can supply ink inside the cleared rectangle. Keep
+    /// the original paint order and clip, including for AppKit exposures.
+    func drawingRows(top: CGFloat, bottom: CGFloat) -> ClosedRange<Int> {
+        var first = yDisp + Int(floor(top))
+        // Preserve the inclusive bottom edge of the original draw loop.
+        var last = max(first, yDisp + Int(floor(bottom)))
+        if row(atAbsolute: first - 1)?.mayOverhang == true { first -= 1 }
+        if bottom > floor(bottom), row(atAbsolute: last + 1)?.mayOverhang == true {
+            last += 1
+        }
+        return first...last
+    }
+
+    func contributingRows(for drawingRows: ClosedRange<Int>) -> ClosedRange<Int> {
+        // Combining marks can extend across more than one cell height.
+        guard hasStackedText else { return drawingRows }
+        return yDisp...max(yDisp, yDisp + rows.count - 1)
+    }
+#endif
     var rangeChanged: (start: Int, end: Int)?
     /// True when view-dependent appearance changed without a cell-content
     /// change. Core Graphics uses this to invalidate the visible surface.
@@ -434,6 +474,9 @@ final class TerminalSnapshot {
         style = newStyle
         ansiColors = terminal.ansiColors
 
+#if os(macOS)
+        hasStackedText = false
+#endif
         let visibleCount = max(0, min(rowCount, buffer.lines.count - firstRow))
         while rows.count > visibleCount {
             rowPool.append(rows.removeLast())
@@ -458,6 +501,11 @@ final class TerminalSnapshot {
                 destination.bidiParagraphRevision != bidiRevision
 
             if contentChanged {
+#if os(macOS)
+                if destination.mayOverhang { pendingInk.adjacent = true }
+                if !destination.resolvedText.isEmpty { pendingInk.stacked = true }
+                destination.mayOverhang = false
+#endif
                 destination.line.copyForSnapshot(from: source, arena: snapshotArena)
                 destination.recordSource(source)
                 destination.resolvedCharacters.removeAll(keepingCapacity: true)
@@ -466,6 +514,11 @@ final class TerminalSnapshot {
                 let limit = min(cols, source.count)
                 while col < limit {
                     let cell = source.packedView(at: col)
+#if os(macOS)
+                    if cell.packed.contentTag == .codepoint && cell.packed.content > 127 {
+                        destination.mayOverhang = true
+                    }
+#endif
                     if !cell.isSimpleRune {
                         let text = cell.getText()
                         destination.resolvedCharacters[col] = text.first
@@ -482,7 +535,14 @@ final class TerminalSnapshot {
 #endif
             }
 
+#if os(macOS)
+            if !destination.resolvedText.isEmpty { hasStackedText = true }
+#endif
             if bidiChanged {
+#if os(macOS)
+                if destination.mayOverhang { pendingInk.adjacent = true }
+                if !destination.resolvedText.isEmpty { pendingInk.stacked = true }
+#endif
                 destination.bidiParagraphRevision = bidiRevision
                 // Rows of one paragraph share a job. Without this the cell
                 // extraction — O(paragraph) — would run once per visible row

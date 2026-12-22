@@ -615,6 +615,7 @@ final class TerminalRenderOwner: Sendable {
 
             let buffer = terminal.displayBuffer
 #if os(macOS)
+            let ink = session.snapshot.takeInkDamage()
             let bufferIdentity = ObjectIdentifier(buffer)
             let historyAnchor = buffer.linesTop + buffer.yDisp
             let historyFrameChanged = session.lastCGBuffer != bufferIdentity
@@ -679,6 +680,9 @@ final class TerminalRenderOwner: Sendable {
                     }
                     region = mustRepaint ? request.viewState.viewBounds : nil
                 } else {
+                    // The rectangle already includes one row below. Include
+                    // the row above for ascenders in the old or new text.
+                    if !metalActive && ink.adjacent { redrawStart = max(0, redrawStart - 1) }
                     let cellHeight = request.viewState.cellDimension.height
                     let width = request.viewState.viewBounds.width
                     var dirtyRegion = CGRect(
@@ -699,7 +703,7 @@ final class TerminalRenderOwner: Sendable {
                     }
                     // The pending text interval cannot bound a simultaneous
                     // selection, link, blink or palette change.
-                    region = !metalActive && session.snapshot.appearanceChanged
+                    region = !metalActive && (session.snapshot.appearanceChanged || ink.stacked)
                         ? request.viewState.viewBounds : dirtyRegion
                 }
 #else

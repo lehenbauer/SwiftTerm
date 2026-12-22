@@ -50,6 +50,93 @@ struct HistoryFramePreparationTests {
         #expect(try #require(prepare(view)?.region).height < view.bounds.height)
     }
 
+    /// Compare the retained backing surface after partial paints to a clean
+    /// repaint, including ink outside the cells that supplied the text.
+    @Test func partialPaintPreservesOverhangingGlyphs() throws {
+        let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        let cell = TerminalView.cellMetrics(font: font, backingScale: 2)
+        let bounds = CGRect(x: 0, y: 0, width: cell.width * 24, height: cell.height * 14)
+        let view = TerminalView(frame: bounds, font: font)
+        view.configureForTmuxMirror()
+        view.resize(cols: 24, rows: 14, preservingTerminalModes: true)
+
+        func surface() throws -> CGContext {
+            let bitmap = try #require(CGContext(
+                data: nil, width: Int(bounds.width * 2), height: Int(bounds.height * 2),
+                bitsPerComponent: 8, bytesPerRow: Int(bounds.width * 8),
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            bitmap.scaleBy(x: 2, y: 2)
+            return bitmap
+        }
+        func paint(_ bitmap: CGContext, _ rect: CGRect) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+            bitmap.saveGState()
+            bitmap.clip(to: rect)
+            view.draw(rect)
+            bitmap.restoreGState()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        let actual = try surface(), expected = try surface()
+        let actualPixels = try #require(actual.data)
+        let expectedPixels = try #require(expected.data)
+        let bytes = actual.bytesPerRow * actual.height
+        let start = "\u{1b}[7;1H"
+        view.feed(text: "\u{1b}[?25l" + start + "abc")
+        _ = try #require(prepare(view))
+        paint(actual, bounds)
+        func check(_ text: String, _ label: String, cursorRefresh: Bool = false) throws {
+            view.feed(text: text)
+            if cursorRefresh { view.updateCursorPosition() }
+            let region = try #require(prepare(view)?.region)
+            paint(actual, region)
+            paint(expected, bounds)
+            let mismatch = memcmp(actualPixels, expectedPixels, bytes) != 0
+            #expect(!mismatch, "Partial paint differed on \(label)")
+            if mismatch { memcpy(actualPixels, expectedPixels, bytes) }
+        }
+
+        try check(start + "Å", "accent above row")
+        try check(start + "a", "accent erased", cursorRefresh: true)
+        try check(start + "g\u{301}\u{30e}", "stacked accents")
+        try check("\u{1b}[5;1H", "move above accents")
+        try check("X", "unchanged glyph contributes from below")
+        try check(start + "g\u{323}\u{324}\u{332}", "marks below row")
+        try check("\u{1b}[8;1H", "move below marks")
+        try check("Y", "unchanged glyph contributes from above")
+        try check(start + "a", "erase marks", cursorRefresh: true)
+        try check(start + "a" + String(repeating: "\u{302}", count: 8), "tall stack")
+        try check("\u{1b}[4;1H", "move several rows above stack")
+        try check("Z", "distant unchanged marks")
+        try check(start + "a", "erase tall stack", cursorRefresh: true)
+    }
+
+    @Test func cursorRefreshPreservesDamageUntilTheNextFrame() throws {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 320))
+        let start = "\u{1b}[7;1H"
+        view.feed(text: start + "abc")
+        _ = try #require(prepare(view))
+        view.feed(text: start + "Å")
+        let accent = try #require(prepare(view)?.region)
+        #expect(accent.height == 3 * view.cellDimension.height)
+        view.feed(text: start + "a")
+        view.updateCursorPosition()
+        #expect(try #require(prepare(view)?.region) == accent)
+        view.feed(text: start + "b")
+        #expect(try #require(prepare(view)?.region).height == 2 * view.cellDimension.height)
+    }
+
+    @Test func plainEditsRemainLocalWithAccentsElsewhere() throws {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 320))
+        view.feed(text: "a\u{301}\u{30e}\u{1b}[8;1Hplain")
+        _ = try #require(prepare(view))
+        view.feed(text: "X")
+        let changed = try #require(prepare(view)?.region)
+        #expect(changed.height <= 2 * view.cellDimension.height)
+    }
+
     @Test func unrelatedLiveOutputHasNoHistoryRegion() throws {
         let view = makeView()
         let before = view.visibleRowsText(0..<view.terminalDimensions.rows)
