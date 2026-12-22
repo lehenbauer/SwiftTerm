@@ -98,6 +98,67 @@ struct GlyphFallbackTests {
         #expect(builds == 7)
     }
 
+    @Test func preparedRowsFollowScrollingLines() throws {
+        let view = makeView(cols: 40)
+        let cache = view.coreGraphicsRenderCache
+        let snapshot = TerminalSnapshot()
+        var builds = 0
+
+        func paint() throws -> [String] {
+            view.withTerminal { terminal in
+                _ = snapshot.refresh(terminal: terminal, viewState: FrameViewState(view: view),
+                                     selection: .empty, deferBidiTypesetting: false)
+            }
+            let context = try #require(snapshot.renderContext)
+            cache.prepareRows(count: snapshot.rowCount, context: context)
+            return snapshot.rows.enumerated().map { index, row in
+                let absolute = snapshot.yDisp + index
+                let (info, _) = cache.prepareRow(row, absoluteRow: absolute, viewportRow: index,
+                                                 linesTop: snapshot.linesTop,
+                                                 context: context, hasKittyPlacements: false) {
+                    builds += 1
+                    return view.textBuilder.buildAttributedString(row: row, absoluteRow: absolute, context: context)
+                }
+                return info.segments.map { $0.attributedString.string }.joined().trimmingCharacters(in: .whitespaces)
+            }
+        }
+
+        func line(_ n: Int) -> String { "scrolling line \(n)" }
+        view.feed(text: (0..<4).map(line).joined(separator: "\r\n"))
+        #expect(try paint() == (0..<4).map(line))
+        #expect(builds == 4)
+        // Older history is prepended at negative logical positions.
+        let inserted = view.withTerminal { terminal in
+            terminal.prependScrollbackCapture(byteArray: Array("older line one\r\nolder line two".utf8)[...])
+        }
+        #expect(inserted == 2)
+        view.scrollTo(row: 0)
+        #expect(try paint() == ["older line one", "older line two", line(0), line(1)])
+        #expect(snapshot.linesTop == -2)
+        #expect(builds == 6)
+        view.scrollTo(row: 2)
+        #expect(try paint() == (0..<4).map(line))
+        #expect(builds == 8)
+        builds = 0
+
+        // Mix a scroll and an in-place edit in one frame. Only two lines survive.
+        view.feed(text: "\r\n" + line(4) + "\u{1b}[2;1Hchanged line two\u{1b}[K\u{1b}[4;1H")
+        #expect(try paint() == [line(1), "changed line two", line(3), line(4)])
+        #expect(builds == 2)
+        // Cross the scrollback limit and recycle the storage several times.
+        for n in 5...36 {
+            view.feed(text: "\r\n" + line(n))
+            let visible = try paint()
+            if n >= 6 { #expect(visible == ((n - 3)...n).map(line)) }
+        }
+        #expect(snapshot.linesTop > 0)
+        #expect(builds == 34)
+        // One frame can also scroll several rows.
+        view.feed(text: "\r\n" + line(37) + "\r\n" + line(38))
+        #expect(try paint() == (35...38).map(line))
+        #expect(builds == 36)
+    }
+
     @Test func preparedRowsRespectDynamicContentAndPolicy() throws {
         let view = makeView(cols: 48)
         let provider = MockFallbackProvider(claiming: [Self.nerdIcon])

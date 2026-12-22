@@ -489,12 +489,12 @@ final class CoreGraphicsRenderCache {
         }
     }
 
-    // Row revisions are local to a snapshot row. Never keep the snapshot
-    // alive, or let a replacement row with the same revision hit this slot.
     private struct PreparedRow {
         weak var owner: TerminalSnapshot.Row?
-        let revision: UInt64
-        let absoluteRow: Int
+        var revision: UInt64
+        let logicalRow: Int
+        let source: BufferLine.RenderIdentity?
+        let generation: UInt64
         let info: ViewLineInfo
     }
 
@@ -537,22 +537,36 @@ final class CoreGraphicsRenderCache {
     }
 
     func prepareRow(_ row: TerminalSnapshot.Row, absoluteRow: Int, viewportRow: Int,
-                    context: SnapshotRenderContext, hasKittyPlacements: Bool,
+                    linesTop: Int = 0, context: SnapshotRenderContext, hasKittyPlacements: Bool,
                     build: () -> ViewLineInfo) -> (ViewLineInfo, CTLine?) {
         guard rowLayouts.indices.contains(viewportRow) else { return (build(), nil) }
+        // Keep a bounded ring of layout hints as the viewport advances.
+        // Hydrating earlier scrollback can put a row before logical zero.
+        let logicalRow = linesTop + absoluteRow
+        let remainder = logicalRow % rowLayouts.count
+        let slot = remainder < 0 ? remainder + rowLayouts.count : remainder
         let eligible = row.bidiLayout == nil && row.images.isEmpty && !hasKittyPlacements
             && context.selection.columns(forRow: absoluteRow) == nil
             && context.linkHighlightRange?.contains(where: { $0.row == absoluteRow }) != true
-        if eligible, let layout = rowLayouts[viewportRow], let saved = layout.prepared,
-           saved.owner === row, saved.revision == row.revision, saved.absoluteRow == absoluteRow {
-            return (saved.info, layout.line)
+        if eligible, let layout = rowLayouts[slot], let saved = layout.prepared,
+           saved.logicalRow == logicalRow, let owner = saved.owner {
+            if owner === row {
+                if saved.revision == row.revision { return (saved.info, layout.line) }
+            } else if saved.source != nil, saved.source === row.sourceIdentityToken,
+                      saved.generation == row.sourceGeneration {
+                // Revisions belong to snapshot slots. Rebind to the new slot only
+                // after verifying both the buffer line and its edit generation.
+                rowLayouts[slot]?.prepared?.owner = row
+                rowLayouts[slot]?.prepared?.revision = row.revision
+                return (saved.info, layout.line)
+            }
         }
 
         // A rewrite can still produce identical attributed text. Keep the
         // exact layout check on misses and refresh the cell map independently.
         let info = build()
-        let line = singleSegmentLine(row: viewportRow, segments: info.segments)
-        if eligible, let frozen = rowLayouts[viewportRow]?.text,
+        let line = singleSegmentLine(row: slot, segments: info.segments)
+        if eligible, let frozen = rowLayouts[slot]?.text,
            info.images?.isEmpty != false, info.kittyPlaceholders.isEmpty,
            info.blockElements.isEmpty, info.powerlineGlyphs.isEmpty, info.boxDrawings.count <= 32 {
             let segment = info.segments[0]
@@ -560,8 +574,9 @@ final class CoreGraphicsRenderCache {
             saved.segments = [ViewLineSegment(column: segment.column, columnWidth: segment.columnWidth,
                                               characterCount: segment.characterCount, attributedString: frozen,
                                               utf16ToCellOrdinal: segment.utf16ToCellOrdinal)]
-            rowLayouts[viewportRow]?.prepared = PreparedRow(owner: row, revision: row.revision,
-                                                           absoluteRow: absoluteRow, info: saved)
+            rowLayouts[slot]?.prepared = PreparedRow(
+                owner: row, revision: row.revision, logicalRow: logicalRow,
+                source: row.sourceIdentityToken, generation: row.sourceGeneration, info: saved)
         }
         return (info, line)
     }
@@ -3747,6 +3762,7 @@ extension TerminalView {
             #if os(macOS)
             let (lineInfo, singleLine) = coreGraphicsRenderCache.prepareRow(
                 snapshotRow, absoluteRow: row, viewportRow: row - snapshot.yDisp,
+                linesTop: snapshot.linesTop,
                 context: renderContext, hasKittyPlacements: hasKittyPlacements) {
                     textBuilder.buildAttributedString(row: snapshotRow, absoluteRow: row, context: renderContext)
                 }
