@@ -130,6 +130,10 @@ private final class OverlayScrollerIndicator: NSView {
  * paste. See <doc:MigratingFrom1To2> for the complete access map.
  */
 open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+    // AppKit accumulates invalidated rectangles until it paints. A snapshot
+    // that was merely prepared must never serve as a submitted baseline.
+    var submittedMirrorFrame: TerminalSnapshot.MirrorFrame?
+
     let coreGraphicsRenderCache = CoreGraphicsRenderCache()
     let frameCaptureCache = FrameCaptureCache()
 

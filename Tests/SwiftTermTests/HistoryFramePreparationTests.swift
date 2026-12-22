@@ -111,6 +111,22 @@ struct HistoryFramePreparationTests {
         try check("\u{1b}[4;1H", "move several rows above stack")
         try check("Z", "distant unchanged marks")
         try check(start + "a", "erase tall stack", cursorRefresh: true)
+
+        // AppKit may paint the newest snapshot for both outstanding clips.
+        view.requestFullDisplayRefresh()
+        view.submitFrameDraw(try #require(prepare(view)))
+        paint(actual, bounds)
+        let first = try batch(view, "\u{1b}[2;1HÅ")
+        view.submitFrameDraw(first)
+        let second = try batch(view, "\u{1b}[12;1HB")
+        view.submitFrameDraw(second)
+        for frame in [first, second] {
+            let clip = try #require(frame.region)
+            #expect(clip.height < bounds.height)
+            paint(actual, clip)
+        }
+        paint(expected, bounds)
+        #expect(memcmp(actualPixels, expectedPixels, bytes) == 0)
     }
 
     @Test func cursorRefreshPreservesDamageUntilTheNextFrame() throws {
@@ -135,6 +151,102 @@ struct HistoryFramePreparationTests {
         view.feed(text: "X")
         let changed = try #require(prepare(view)?.region)
         #expect(changed.height <= 2 * view.cellDimension.height)
+    }
+
+    private func batchView() throws -> TerminalView {
+        let view = TerminalView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 320), font: nil,
+            terminalOptions: TerminalOptions(cols: 80, rows: 20, scrollback: 40),
+            initialGeometry: .grid(cols: 80, rows: 20), autoResizeGrid: false)
+        view.configureForTmuxMirror()
+        view.feed(text: "\u{1b}[?25l\u{1b}[7;1Hready")
+        view.submitFrameDraw(try #require(prepare(view)))
+        return view
+    }
+
+    private func batch(_ view: TerminalView, _ text: String) throws -> TerminalView.PreparedFrame {
+        view.feed(text: "\u{1b}[?2026h" + text + "\u{1b}[?2026l")
+        return try #require(prepare(view))
+    }
+
+    @Test func synchronizedMirrorSubmitsOnlyRevisedRowsAndKeepsFullNotification() throws {
+        let view = try batchView()
+        view.notifyUpdateChanges = true
+        let first = try batch(view, "\u{1b}[7;1HX")
+        let height = view.cellDimension.height
+        #expect(try #require(first.region).height == 3 * height)
+        #expect(first.mainEffects.rangeChanged == FrameChangedRange(start: 0, end: 19))
+        view.submitFrameDraw(first)
+        let bottom = try batch(view, "\u{1b}[20;1HY")
+        #expect(try #require(bottom.region).height == 2 * height)
+        view.submitFrameDraw(bottom)
+        let top = try batch(view, "\u{1b}[1;1HZ")
+        #expect(try #require(top.region).height == 2 * height)
+    }
+
+    @Test func ordinaryTerminalKeepsFullSynchronizedRedraw() throws {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 320))
+        view.feed(text: "ready")
+        view.submitFrameDraw(try #require(prepare(view)))
+        let frame = try batch(view, "X")
+        #expect(frame.region == view.bounds)
+    }
+
+    @Test func synchronizedMirrorRequiresConsecutiveSubmissions() throws {
+        let view = try batchView()
+        let abandoned = try batch(view, "X")
+        #expect(try #require(abandoned.region).height < view.bounds.height)
+        let next = try batch(view, "\u{1b}[14;1HY")
+        #expect(next.region == view.bounds)
+        view.submitFrameDraw(next)
+        view.feed(text: "\u{1b}[3;1HZ")
+        view.updateCursorPosition()
+        let afterCursor = try batch(view, "\u{1b}[10;1HA")
+        #expect(afterCursor.region == view.bounds)
+        view.submitFrameDraw(afterCursor)
+        let recovered = try batch(view, "B")
+        #expect(try #require(recovered.region).height < view.bounds.height)
+    }
+
+    @Test func interruptedBatchCannotNarrowEvenWithAFollowingCompleteBatch() throws {
+        let view = try batchView()
+        view.feed(text: "\u{1b}[?2026hA")
+        view.withTerminal { $0.expireSynchronizedOutput() }
+        let ended = try batch(view, "B")
+        #expect(ended.region == view.bounds)
+        view.submitFrameDraw(ended)
+        let next = try batch(view, "C")
+        #expect(try #require(next.region).height < view.bounds.height)
+        view.submitFrameDraw(next)
+        view.feed(text: "\u{1b}[?2026hD")
+        view.withTerminal { $0.updatePixelGeometry(cellWidth: 17, cellHeight: 31) }
+        #expect(try #require(prepare(view)).region == view.bounds)
+    }
+
+    @Test func synchronizedMirrorKeepsUncertainAndExplicitDamage() throws {
+        let view = try batchView()
+        func full(_ text: String) throws {
+            let frame = try batch(view, text)
+            #expect(frame.region == view.bounds)
+            view.submitFrameDraw(frame)
+        }
+        try full("")
+        try full("\u{1b}[8;1H")
+        try full("\u{1b}[1;1HX\u{1b}[19;1HY")
+        try full("\u{1b}[4;1HX\u{1b}[12;1HY") // Eleven rows with padding.
+        view.withTerminal { $0.refresh(startRow: 2, endRow: 4) }
+        try full("Z")
+        view.requestFullDisplayRefresh()
+        try full("R")
+        try full("\u{1b}[20;1H\r\nS")
+        try full("g\u{301}\u{30e}")
+        try full("\u{1b}[20;1H\u{1b}[2K")
+        view.selectAll()
+        try full("A")
+        view.selectNone()
+        try full("B")
+        try full("\u{1b}[?1049hC")
+        try full("\u{1b}[?1049lD")
     }
 
     @Test func unrelatedLiveOutputHasNoHistoryRegion() throws {

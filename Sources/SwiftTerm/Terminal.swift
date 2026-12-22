@@ -857,6 +857,13 @@ open class Terminal {
 
     var refreshStart = Int.max
     var refreshEnd = -1
+#if os(macOS)
+    // The core still reports the complete range to all observers. Only a
+    // batch end without another explicit refresh can use a smaller CG clip.
+    private var batchEnded = false
+    private var explicitRefresh = false
+    var canLimitBatchRedraw: Bool { batchEnded && !explicitRefresh }
+#endif
     var scrollInvariantRefreshStart = Int.max
     var scrollInvariantRefreshEnd = -1
     /// Advances whenever a non-scroll caller explicitly requests a full redraw.
@@ -5923,7 +5930,7 @@ open class Terminal {
             if value {
                 beginSynchronizedOutput()
             } else {
-                endSynchronizedOutput()
+                endSynchronizedOutput(closedBySequence: true)
             }
         case SpecialDECPrivateMode.graphemeClustering.rawValue:
             // SwiftTerm always uses grapheme handling. DECSET and DECRST are
@@ -8247,6 +8254,10 @@ open class Terminal {
      */
     public func clearUpdateRange ()
     {
+#if os(macOS)
+        batchEnded = false
+        explicitRefresh = false
+#endif
         refreshStart = Int.max
         refreshEnd = -1
         
@@ -9045,14 +9056,22 @@ open class Terminal {
         }
     }
 
-    private func endSynchronizedOutput ()
+    private func endSynchronizedOutput (closedBySequence: Bool = false)
     {
         guard synchronizedOutputActive else {
             return
         }
         synchronizedOutputActive = false
         synchronizedOutputWatchdogDirty = true
-        refresh (startRow: 0, endRow: rows - 1)
+#if os(macOS)
+        // An expiry or geometry change may interrupt a partial update.
+        if closedBySequence {
+            batchEnded = true
+        } else {
+            explicitRefresh = true
+        }
+#endif
+        updateRange(startLine: 0, endLine: rows - 1)
         tdel?.synchronizedOutputChanged(source: self, active: false)
         if parseDepth == 0 {
             reconcileSynchronizedOutputWatchdog()
@@ -9169,6 +9188,9 @@ open class Terminal {
      */
     public func refresh (startRow: Int, endRow: Int)
     {
+#if os(macOS)
+        explicitRefresh = true
+#endif
         // TO BE HONEST - This probably should not be called directly,
         // instead the view shoudl after feeding data, determine if there is a need
         // to refresh based on the parameters provided for refresh ranges, and then

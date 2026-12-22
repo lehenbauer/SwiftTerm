@@ -332,6 +332,12 @@ final class TerminalSnapshot {
     private var pendingInk = InkDamage()
     private var hasStackedText = false
 
+    // Identity only. Cursor queries, Metal refreshes and abandoned frames
+    // all break the chain between snapshot revisions and AppKit damage.
+    final class MirrorFrame: Sendable {}
+    private(set) var mirrorFrame: MirrorFrame?
+    private(set) var revisedMirrorRows: ClosedRange<Int>?
+
     func takeInkDamage() -> InkDamage {
         defer { pendingInk = InkDamage() }
         return pendingInk
@@ -382,7 +388,8 @@ final class TerminalSnapshot {
     ///   the frame is drawn; everyone else gets the fully resolved snapshot.
     func refresh (terminal: Terminal, viewState: FrameViewState,
                   selection: SnapshotSelectionState,
-                  deferBidiTypesetting: Bool = false) -> RefreshResult {
+                  deferBidiTypesetting: Bool = false,
+                  preparingMirrorFrame: Bool = false) -> RefreshResult {
         terminal.terminalLock.preconditionLocked()
         guard !terminal.synchronizedOutputActive else {
             return .frozen
@@ -478,6 +485,16 @@ final class TerminalSnapshot {
         hasStackedText = false
 #endif
         let visibleCount = max(0, min(rowCount, buffer.lines.count - firstRow))
+#if os(macOS)
+        let previousFrame = mirrorFrame
+        mirrorFrame = nil
+        revisedMirrorRows = nil
+        var ordinaryGrid = preparingMirrorFrame && !selection.active &&
+            !hasAnyImages && yBase == yDisp && visibleCount == terminal.rows &&
+            rowCount == terminal.rows
+        var firstRevision = visibleCount
+        var lastRevision = -1
+#endif
         while rows.count > visibleCount {
             rowPool.append(rows.removeLast())
         }
@@ -582,7 +599,16 @@ final class TerminalSnapshot {
             }
             if contentChanged || bidiChanged || styleChanged || imagesChanged {
                 destination.revision &+= 1
+#if os(macOS)
+                firstRevision = min(firstRevision, index)
+                lastRevision = index
+#endif
             }
+#if os(macOS)
+            if ordinaryGrid && (destination.bidiLayout != nil || destination.line.renderMode != .single) {
+                ordinaryGrid = false
+            }
+#endif
         }
 
         kitty = SnapshotKitty(renderSnapshot: terminal.kittyGraphicsRenderSnapshot())
@@ -591,6 +617,22 @@ final class TerminalSnapshot {
         // and everything it reads — style, palette, cols — is final by this
         // point. One context per refresh, reused by whoever draws the frame.
         let context = SnapshotRenderContext(viewState: viewState, snapshot: self)
+#if os(macOS)
+        if ordinaryGrid && pendingBidi.isEmpty && kitty.renderSnapshot.placements.isEmpty {
+            mirrorFrame = MirrorFrame()
+            if let previousFrame, previousFrame === viewState.submittedMirrorFrame,
+               firstRevision <= lastRevision, !appearanceChanged, !bidiInputsChanged,
+               let previous = renderContext, previous.identity == context.identity,
+               previous.cols == cols, previous.viewBounds == context.viewBounds,
+               previous.cellDimension == context.cellDimension,
+               previous.renderingScale == context.renderingScale,
+               previous.fontSmoothing == context.fontSmoothing,
+               previous.customBlockGlyphs == context.customBlockGlyphs,
+               previous.antiAliasCustomBlockGlyphs == context.antiAliasCustomBlockGlyphs {
+                revisedMirrorRows = firstRevision...lastRevision
+            }
+        }
+#endif
         renderContext = context
 
         let absoluteCursorRow = buffer.yBase + buffer.y

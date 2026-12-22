@@ -595,7 +595,8 @@ final class TerminalRenderOwner: Sendable {
                 terminal: terminal,
                 viewState: request.viewState,
                 selection: selectionState,
-                deferBidiTypesetting: true) == .refreshed else {
+                deferBidiTypesetting: true,
+                preparingMirrorFrame: !metalActive && terminal.isTmuxMirror) == .refreshed else {
                 guard let resizedTo else { return nil }
                 var frozen = TerminalView.PreparedFrame(
                     region: nil,
@@ -629,6 +630,9 @@ final class TerminalRenderOwner: Sendable {
 #endif
             var result: TerminalView.PreparedFrame
             if let (rowStart, rowEnd) = terminal.getUpdateRange() {
+#if os(macOS)
+                let batch = terminal.canLimitBatchRedraw
+#endif
                 terminal.clearUpdateRange()
                 let changed = request.viewState.notifyUpdateChanges
                     ? (start: rowStart, end: rowEnd)
@@ -638,13 +642,22 @@ final class TerminalRenderOwner: Sendable {
 #if os(macOS)
                 var redrawStart = rowStart
                 var redrawEnd = rowEnd
+                // Narrow the paint only. Keep the original observer range,
+                // paragraph expansion and overhanging-glyph safeguards.
+                let revised = batch && !historyFrameChanged && resizedTo == nil &&
+                    rowStart == 0 && rowEnd == terminal.rows - 1
+                    ? session.snapshot.revisedMirrorRows : nil
+                if let revised {
+                    redrawStart = revised.lowerBound
+                    redrawEnd = revised.upperBound
+                }
                 if !buffer.lines.isEmpty, rowStart >= 0, rowEnd >= rowStart,
                    rowEnd < terminal.rows {
                     let maxRow = buffer.lines.count - 1
-                    let absoluteStart = max(0, min(buffer.yDisp + rowStart, maxRow))
+                    let absoluteStart = max(0, min(buffer.yDisp + redrawStart, maxRow))
                     let absoluteEnd = max(
                         absoluteStart,
-                        min(buffer.yDisp + rowEnd, maxRow))
+                        min(buffer.yDisp + redrawEnd, maxRow))
                     let dependencies = TerminalBidi.renderingDependencyRange(
                         rows: absoluteStart...absoluteEnd,
                         buffer: buffer,
@@ -682,7 +695,13 @@ final class TerminalRenderOwner: Sendable {
                 } else {
                     // The rectangle already includes one row below. Include
                     // the row above for ascenders in the old or new text.
-                    if !metalActive && ink.adjacent { redrawStart = max(0, redrawStart - 1) }
+                    if !metalActive && (ink.adjacent || revised != nil) {
+                        redrawStart = max(0, redrawStart - 1)
+                    }
+                    // Only small synchronized edits were qualified. Count
+                    // both neighbor rows and any paragraph expansion.
+                    let largeBatch = revised != nil &&
+                        min(terminal.rows, redrawEnd + 2) - redrawStart > 10
                     let cellHeight = request.viewState.cellDimension.height
                     let width = request.viewState.viewBounds.width
                     var dirtyRegion = CGRect(
@@ -703,7 +722,7 @@ final class TerminalRenderOwner: Sendable {
                     }
                     // The pending text interval cannot bound a simultaneous
                     // selection, link, blink or palette change.
-                    region = !metalActive && (session.snapshot.appearanceChanged || ink.stacked)
+                    region = !metalActive && (session.snapshot.appearanceChanged || ink.stacked || largeBatch)
                         ? request.viewState.viewBounds : dirtyRegion
                 }
 #else
@@ -749,6 +768,7 @@ final class TerminalRenderOwner: Sendable {
             result.resizedTo = resizedTo.map { (cols: $0.cols, rows: $0.rows) }
 #if os(macOS)
             result.scroller = scrollerState
+            result.mirrorFrame = session.snapshot.mirrorFrame
             result.mainEffects.selection = selectionState
 #endif
             return result

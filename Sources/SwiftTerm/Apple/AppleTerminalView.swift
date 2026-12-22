@@ -657,6 +657,9 @@ struct SnapshotSelectionResolver {
 /// Adding a field here is fine. Reading live view state from the preparation
 /// path instead is not: that is the invariant this type exists to hold.
 struct FrameViewState: Sendable {
+#if os(macOS)
+    let submittedMirrorFrame: TerminalSnapshot.MirrorFrame?
+#endif
     let fillsExtraViewportFromHistory: Bool
     let cursorRenderingPolicy: CursorRenderingPolicy
     // What TerminalSnapshot.refresh reads.
@@ -705,6 +708,9 @@ struct FrameViewState: Sendable {
 
     @MainActor
     init (view: TerminalView) {
+#if os(macOS)
+        submittedMirrorFrame = view.submittedMirrorFrame
+#endif
         #if os(iOS) || os(visionOS)
         fillsExtraViewportFromHistory = !view.autoResizeGrid && view.fillsExtraViewportFromHistory
         #else
@@ -4200,6 +4206,9 @@ extension TerminalView {
     /// `mainEffects` value crosses to the main actor. The cursor can therefore
     /// keep the framework values that the renderer needs.
     struct PreparedFrame {
+#if os(macOS)
+        var mirrorFrame: TerminalSnapshot.MirrorFrame?
+#endif
         var mainEffects: MainFrameEffects
         var region: CGRect?
         var needsMetalDisplay: Bool
@@ -4373,6 +4382,9 @@ extension TerminalView {
 #endif
         if let region = prepared.region {
             setNeedsDisplay(region)
+#if os(macOS)
+            submittedMirrorFrame = prepared.mirrorFrame
+#endif
         }
     }
 
