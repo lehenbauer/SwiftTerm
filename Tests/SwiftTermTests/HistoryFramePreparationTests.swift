@@ -118,6 +118,9 @@ struct HistoryFramePreparationTests {
         paint(actual, bounds)
         let first = try batch(view, "\u{1b}[2;1HÅ")
         view.submitFrameDraw(first)
+        let quiet = try #require(prepare(view))
+        #expect(quiet.region == nil)
+        view.submitFrameDraw(quiet)
         let second = try batch(view, "\u{1b}[12;1HB")
         view.submitFrameDraw(second)
         for frame in [first, second] {
@@ -259,6 +262,47 @@ struct HistoryFramePreparationTests {
             #expect(try #require(next.region).height < view.bounds.height)
             view.submitFrameDraw(next)
         }
+    }
+
+    @Test func quietPreparationsPreserveOnlySubmittedRows() throws {
+        let view = try batchView()
+        view.notifyUpdateChanges = true
+        for n in [0, 1, 2, 0] {
+            for _ in 0..<n {
+                let quiet = try #require(prepare(view))
+                #expect(quiet.region == nil)
+                view.submitFrameDraw(quiet)
+            }
+            let frame = try batch(view, "\u{1b}[8;2HA")
+            #expect(try #require(frame.region).height == 3 * view.cellDimension.height)
+            #expect(frame.mainEffects.rangeChanged == FrameChangedRange(start: 0, end: 19))
+            view.submitFrameDraw(frame)
+        }
+
+        // Preparing without submitting a changed frame must still invalidate
+        // the baseline, even when a quiet tick follows it.
+        _ = try batch(view, "\u{1b}[16;1HD")
+        let quiet = try #require(prepare(view))
+        #expect(quiet.region == nil)
+        view.submitFrameDraw(quiet)
+        let next = try batch(view, "\u{1b}[4;1HE")
+        #expect(next.region == view.bounds)
+    }
+
+    @Test func quietPreparationCannotAcknowledgeChangedSnapshot() throws {
+        let view = try batchView()
+        view.feed(text: "\u{1b}[12;1HX")
+        view.withTerminal { $0.clearUpdateRange() }
+        for _ in 0..<2 {
+            let quiet = try #require(prepare(view))
+            #expect(quiet.region == nil)
+            view.submitFrameDraw(quiet)
+        }
+        let next = try batch(view, "\u{1b}[3;1HY")
+        #expect(next.region == view.bounds)
+        view.submitFrameDraw(next)
+        let recovered = try batch(view, "Z")
+        #expect(try #require(recovered.region).height == 3 * view.cellDimension.height)
     }
 
     @Test func cursorOnlyBatchCannotHideUnsubmittedOrPendingTextDamage() throws {

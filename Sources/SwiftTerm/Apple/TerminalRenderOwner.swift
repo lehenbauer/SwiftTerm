@@ -776,6 +776,11 @@ final class TerminalRenderOwner: Sendable {
                 let changed = request.viewState.notifyUpdateChanges
                     ? (start: buffer.yDisp + buffer.y, end: buffer.yDisp + buffer.y)
                     : nil
+#if os(macOS)
+                if !historyFrameChanged && resizedTo == nil && !ink.stacked && !ink.adjacent {
+                    session.snapshot.preserveUnchangedMirrorFrame(request.viewState.submittedMirrorFrame)
+                }
+#endif
                 session.snapshot.cgRegion = nil
                 session.snapshot.rangeChanged = changed
                 result = TerminalView.PreparedFrame(

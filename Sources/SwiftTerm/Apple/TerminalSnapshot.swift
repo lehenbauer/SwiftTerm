@@ -358,6 +358,15 @@ final class TerminalSnapshot {
     }
     private(set) var mirrorDamage: MirrorDamage = .unknown
 
+    // A preparation with no paint cannot advance the view's submission.
+    // Only .unchanged proves we compared against this exact submission
+    // and found no revised rows. An abandoned edit must break the chain.
+    func preserveUnchangedMirrorFrame(_ submitted: MirrorFrame?) {
+        if case .unchanged = mirrorDamage, let submitted {
+            mirrorFrame = submitted
+        }
+    }
+
     func takeInkDamage() -> InkDamage {
         defer { pendingInk = InkDamage() }
         return pendingInk
