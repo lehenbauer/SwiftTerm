@@ -185,5 +185,54 @@ final class TerminalViewCursorTests {
         #expect(caretText == theme.background)
         #expect(caretText != theme.caret)
     }
+
+    @Test func testScrollToBottomOnInputDefaultsTrueAndRevealsCaret() {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        view.resize(cols: 40, rows: 5)
+        #expect(view.scrollToBottomOnInput == true)
+
+        view.feed(text: (0..<40).map { "line \($0)\r\n" }.joined())
+        let base = view.withTerminal { $0.buffer.yBase }
+        #expect(base > 10)
+
+        view.scrollTo(row: 2)
+        #expect(view.withTerminal { $0.buffer.yDisp } == 2)
+
+        view.send(data: Array("a".utf8)[...])
+        #expect(view.withTerminal { $0.buffer.yDisp } == base)
+    }
+
+    @Test func testScrollToBottomOnInputFalsePreservesScrollbackAcrossInputPasteAndFeed() {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        view.resize(cols: 40, rows: 5)
+        view.scrollToBottomOnInput = false
+
+        view.feed(text: (0..<40).map { "line \($0)\r\n" }.joined())
+        let baseBefore = view.withTerminal { $0.buffer.yBase }
+        #expect(baseBefore > 10)
+
+        view.scrollTo(row: 3)
+        #expect(view.withTerminal { $0.buffer.yDisp } == 3)
+        #expect(view.userScrolling)
+
+        view.send(data: Array("hello\r".utf8)[...])
+        #expect(view.withTerminal { $0.buffer.yDisp } == 3)
+        #expect(view.userScrolling)
+
+        view.pasteText("pasted")
+        #expect(view.withTerminal { $0.buffer.yDisp } == 3)
+        #expect(view.userScrolling)
+
+        // Remote echo arriving while scrolled back must also leave viewport put.
+        view.feed(text: "echoed\r\nmore\r\n")
+        #expect(view.withTerminal { $0.buffer.yDisp } == 3)
+        #expect(view.userScrolling)
+
+        // Explicit scrollToBottom still jumps to live bottom and clears userScrolling.
+        view.scrollToBottom()
+        let baseAfter = view.withTerminal { $0.buffer.yBase }
+        #expect(view.withTerminal { $0.buffer.yDisp } == baseAfter)
+        #expect(!view.userScrolling)
+    }
 }
 #endif

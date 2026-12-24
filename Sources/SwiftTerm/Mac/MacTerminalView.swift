@@ -5266,6 +5266,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     
     func ensureCaretIsVisible ()
     {
+        guard scrollToBottomOnInput else { return }
         let target = withTerminal { terminal -> Int? in
             guard !terminal.synchronizedOutputActive else { return nil }
             let displayBuffer = terminal.displayBuffer

@@ -1520,6 +1520,7 @@ struct TerminalViewCrossThreadState: Sendable {
     var cachedCellPixelSize: (width: Int, height: Int)?
     var cachedNativeColors: (foreground: Color, background: Color)?
     var scrolledDirty = false
+    var scrollToBottomOnInput = true
 }
 
 final class AppleKittyClipboardBridge: Sendable {
@@ -4876,6 +4877,13 @@ extension TerminalView {
         }
     }
     
+    /// Controls whether user keyboard/paste input scrolls the viewport back
+    /// to the live caret when viewing scrollback. Defaults to `true`.
+    public var scrollToBottomOnInput: Bool {
+        get { crossThreadState.withLock { $0.scrollToBottomOnInput } }
+        set { crossThreadState.withLock { $0.scrollToBottomOnInput = newValue } }
+    }
+
     /// Scrolls to the bottom of the terminal and resumes auto-scrolling on new output
     public func scrollToBottom()
     {

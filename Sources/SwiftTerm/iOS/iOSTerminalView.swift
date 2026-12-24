@@ -3251,6 +3251,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     func ensureCaretIsVisible ()
     {
+        guard scrollToBottomOnInput else { return }
         let shouldUpdate = withTerminal { terminal -> Bool in
             guard !terminal.synchronizedOutputActive else { return false }
             let displayBuffer = terminal.displayBuffer
